@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using RAMSPDToolkit.I2CSMBus;
 
 namespace RacingApp;
@@ -83,29 +84,44 @@ public sealed class LedController
     /// </summary>
     public bool Apply(Rgb color, byte modeRegisterValue, byte speed)
     {
+        if (HardwareSafety.ReadOnly)
+            return false;
+
         lock (_gate)
         {
-            _lastFrame = null;
-            byte[] bytes = { color.R, color.G, color.B };
-            for (int i = 0; i < bytes.Length; i++)
-            {
-                if (_bus.i2c_smbus_write_byte_data(Address, (byte)(RedRegister + i), bytes[i]) < 0)
-                    return false;
-            }
-
-            if (_bus.i2c_smbus_write_byte_data(Address, ModeRegister, modeRegisterValue) < 0)
+            using IDisposable? hold = HardwareSafety.HoldSmbus("aplicar LED da placa");
+            if (hold is null)
                 return false;
 
-            if (_bus.i2c_smbus_write_byte_data(Address, SpeedRegister, speed) < 0)
-                return false;
-
-            if (_bus.i2c_smbus_write_byte_data(Address, ApplyRegister, 0x01) < 0)
-                return false;
-
-            return ReadColor() == color
-                   && _bus.i2c_smbus_read_byte_data(Address, ModeRegister) == modeRegisterValue
-                   && _bus.i2c_smbus_read_byte_data(Address, SpeedRegister) == speed;
+            var clock = Stopwatch.StartNew();
+            bool ok = ApplyLocked(color, modeRegisterValue, speed);
+            HardwareLog.Write("placa SMBus-aux", Address, "A7-A9,A6,AB,A4", $"{color} modo=0x{modeRegisterValue:X2} vel=0x{speed:X2}", ok, clock.Elapsed);
+            return ok;
         }
+    }
+
+    private bool ApplyLocked(Rgb color, byte modeRegisterValue, byte speed)
+    {
+        _lastFrame = null;
+        byte[] bytes = { color.R, color.G, color.B };
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            if (_bus.i2c_smbus_write_byte_data(Address, (byte)(RedRegister + i), bytes[i]) < 0)
+                return false;
+        }
+
+        if (_bus.i2c_smbus_write_byte_data(Address, ModeRegister, modeRegisterValue) < 0)
+            return false;
+
+        if (_bus.i2c_smbus_write_byte_data(Address, SpeedRegister, speed) < 0)
+            return false;
+
+        if (_bus.i2c_smbus_write_byte_data(Address, ApplyRegister, 0x01) < 0)
+            return false;
+
+        return ReadColor() == color
+               && _bus.i2c_smbus_read_byte_data(Address, ModeRegister) == modeRegisterValue
+               && _bus.i2c_smbus_read_byte_data(Address, SpeedRegister) == speed;
     }
 
     /// <summary>
@@ -115,32 +131,50 @@ public sealed class LedController
     /// </summary>
     public bool WriteFrame(Rgb color)
     {
+        if (HardwareSafety.ReadOnly)
+            return false;
+
         byte[] bytes = { color.R, color.G, color.B };
         lock (_gate)
         {
-            bool changed = false;
-            for (int i = 0; i < bytes.Length; i++)
-            {
-                if (_lastFrame is not null && _lastFrame[i] == bytes[i])
-                    continue;
-                if (_bus.i2c_smbus_write_byte_data(Address, (byte)(RedRegister + i), bytes[i]) < 0)
-                {
-                    _lastFrame = null;
-                    return false;
-                }
+            if (_lastFrame is not null && _lastFrame.AsSpan().SequenceEqual(bytes))
+                return true;
 
-                changed = true;
-            }
+            using IDisposable? hold = HardwareSafety.HoldSmbus("quadro do LED da placa");
+            if (hold is null)
+                return false;
 
-            if (changed && _bus.i2c_smbus_write_byte_data(Address, ApplyRegister, 0x01) < 0)
+            var clock = Stopwatch.StartNew();
+            bool ok = WriteFrameLocked(bytes);
+            HardwareLog.Write("placa SMBus-aux", Address, "A7-A9,A4", color.ToString(), ok, clock.Elapsed);
+            return ok;
+        }
+    }
+
+    private bool WriteFrameLocked(byte[] bytes)
+    {
+        bool changed = false;
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            if (_lastFrame is not null && _lastFrame[i] == bytes[i])
+                continue;
+            if (_bus.i2c_smbus_write_byte_data(Address, (byte)(RedRegister + i), bytes[i]) < 0)
             {
                 _lastFrame = null;
                 return false;
             }
 
-            _lastFrame = bytes;
-            return true;
+            changed = true;
         }
+
+        if (changed && _bus.i2c_smbus_write_byte_data(Address, ApplyRegister, 0x01) < 0)
+        {
+            _lastFrame = null;
+            return false;
+        }
+
+        _lastFrame = bytes;
+        return true;
     }
 
     private Rgb? ReadColor()

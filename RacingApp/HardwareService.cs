@@ -106,12 +106,20 @@ public sealed class HardwareService : IDisposable
     /// <summary>Sets a header's duty in percent, or hands it back to the BIOS with null.</summary>
     public void SetFanDuty(FanChannel channel, float? percent)
     {
+        if (HardwareSafety.ReadOnly)
+            return;
+
         lock (Gate)
         {
+            // LibreHardwareMonitor takes Global\Access_ISABUS.HTP.Method around the whole register sequence (and skips
+            // the write if it can't get it within 10 ms). On the IT8625E it writes 0x13 (bit n, first change only),
+            // the PWM control register 0x15/0x16/0x17/0x1E/0x1F/0x92 and the duty register 0x63/0x6B/0x73/0x7B/0xA3/0xAB.
+            var clock = System.Diagnostics.Stopwatch.StartNew();
             if (percent is float value)
                 channel.Control.SetSoftware(Math.Clamp(value, channel.Control.MinSoftwareValue, channel.Control.MaxSoftwareValue));
             else
                 channel.Control.SetDefault();
+            HardwareLog.Write("fan ITE IT8625E", channel.Index, $"PWM #{channel.Index}", percent is float p ? $"{p:0}%" : "BIOS", true, clock.Elapsed);
         }
     }
 

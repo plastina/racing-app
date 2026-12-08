@@ -15,6 +15,10 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
+        HardwareSafety.Configure(e.Args);
+        HardwareLog.Event($"Racing Studio {Updater.CurrentVersion} iniciado ({string.Join(' ', e.Args)})" +
+                          (HardwareSafety.ReadOnly ? " em MODO SEGURO: nenhuma escrita no hardware" : ""));
+
         if (e.Args.Contains("--apply-saved"))
         {
             // Headless: apply and exit (kept for scripts; the logon task now uses --tray).
@@ -63,6 +67,8 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        HardwareLog.Event($"Racing Studio saindo (código {e.ApplicationExitCode})");
+        HardwareLog.Flush();
         _showEvent?.Dispose();
         if (_instanceMutex is not null)
         {
