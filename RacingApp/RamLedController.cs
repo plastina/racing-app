@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using RAMSPDToolkit.I2CSMBus;
 
 namespace RacingApp;
@@ -60,6 +61,11 @@ public sealed class RamLedController
     {
         lock (_gate)
         {
+            // Reads go through the same pointer register as writes: keep the whole sequence atomic too.
+            using IDisposable? hold = HardwareSafety.HoldSmbus("ler o RGB das memórias");
+            if (hold is null)
+                return null;
+
             if (_bus.i2c_smbus_read_byte(Address) < 0)
                 return null;
 
@@ -86,18 +92,33 @@ public sealed class RamLedController
         if (rawColors.Length != LedCount * 3)
             throw new ArgumentException($"Esperados {LedCount * 3} bytes.", nameof(rawColors));
 
+        if (HardwareSafety.ReadOnly)
+            return false;
+
         lock (_gate)
         {
-            _lastFrame = null;
-            if (!Write(EffectColorsRegister, rawColors)
-                || !Write(ModeRegister, new[] { mode })
-                || !Write(ApplyRegister, new byte[] { 0x01 }))
+            using IDisposable? hold = HardwareSafety.HoldSmbus("aplicar RGB das memórias");
+            if (hold is null)
                 return false;
 
-            byte[]? colors = Read(EffectColorsRegister, rawColors.Length);
-            byte[]? currentMode = Read(ModeRegister, 1);
-            return colors is not null && colors.SequenceEqual(rawColors) && currentMode?[0] == mode;
+            var clock = Stopwatch.StartNew();
+            bool ok = ApplyRawLocked(rawColors, mode);
+            HardwareLog.Write("RAM ENE SMBus-0", Address, "8160-8177,8021,80A0", $"{Convert.ToHexString(rawColors)} modo={mode}", ok, clock.Elapsed);
+            return ok;
         }
+    }
+
+    private bool ApplyRawLocked(byte[] rawColors, byte mode)
+    {
+        _lastFrame = null;
+        if (!Write(EffectColorsRegister, rawColors)
+            || !Write(ModeRegister, new[] { mode })
+            || !Write(ApplyRegister, new byte[] { 0x01 }))
+            return false;
+
+        byte[]? colors = Read(EffectColorsRegister, rawColors.Length);
+        byte[]? currentMode = Read(ModeRegister, 1);
+        return colors is not null && colors.SequenceEqual(rawColors) && currentMode?[0] == mode;
     }
 
     /// <summary>
@@ -110,32 +131,51 @@ public sealed class RamLedController
         if (leds.Count != LedCount)
             throw new ArgumentException($"Esperados {LedCount} LEDs.", nameof(leds));
 
+        if (HardwareSafety.ReadOnly)
+            return false;
+
         byte[] raw = leds.SelectMany(c => new[] { c.R, c.B, c.G }).ToArray();
         lock (_gate)
         {
-            bool changed = false;
-            for (int i = 0; i < raw.Length; i++)
-            {
-                if (_lastFrame is not null && _lastFrame[i] == raw[i])
-                    continue;
-                if (!Write((ushort)(EffectColorsRegister + i), new[] { raw[i] }))
-                {
-                    _lastFrame = null;
-                    return false;
-                }
+            if (_lastFrame is not null && _lastFrame.AsSpan().SequenceEqual(raw))
+                return true;
 
-                changed = true;
-            }
+            // One hold for the whole frame: every pointer write stays paired with its data write.
+            using IDisposable? hold = HardwareSafety.HoldSmbus("quadro do RGB das memórias");
+            if (hold is null)
+                return false;
 
-            if (changed && !Write(ApplyRegister, new byte[] { 0x01 }))
+            var clock = Stopwatch.StartNew();
+            bool ok = WriteFrameLocked(raw, out int written);
+            HardwareLog.Write("RAM ENE SMBus-0", Address, $"8160-8177 ({written} bytes),80A0", Convert.ToHexString(raw), ok, clock.Elapsed);
+            return ok;
+        }
+    }
+
+    private bool WriteFrameLocked(byte[] raw, out int written)
+    {
+        written = 0;
+        for (int i = 0; i < raw.Length; i++)
+        {
+            if (_lastFrame is not null && _lastFrame[i] == raw[i])
+                continue;
+            if (!Write((ushort)(EffectColorsRegister + i), new[] { raw[i] }))
             {
                 _lastFrame = null;
                 return false;
             }
 
-            _lastFrame = raw;
-            return true;
+            written++;
         }
+
+        if (written > 0 && !Write(ApplyRegister, new byte[] { 0x01 }))
+        {
+            _lastFrame = null;
+            return false;
+        }
+
+        _lastFrame = raw;
+        return true;
     }
 
     private bool Write(ushort register, byte[] values)

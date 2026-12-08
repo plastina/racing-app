@@ -160,7 +160,8 @@ public partial class MainWindow : Window
 
         BoardText.Text = $"{_hardware.BoardManufacturer} {_hardware.BoardName}" +
                          (_hardware.Profile is null ? " · sem perfil no Config.ini" : " · perfil BIOSTAR carregado") +
-                         (_hardware.HasHardwareAccess ? "" : "  ⚠ sem administrador ou PawnIO: leituras limitadas");
+                         (_hardware.HasHardwareAccess ? "" : "  ⚠ sem administrador ou PawnIO: leituras limitadas") +
+                         (HardwareSafety.ReadOnly ? "  · MODO SEGURO: só leitura, nada é escrito em fans ou LEDs" : "");
 
         _timer.Tick += async (_, _) => await RefreshSensorsAsync();
         _timer.Start();
@@ -546,6 +547,13 @@ public partial class MainWindow : Window
 
     private async Task ApplyCurrentAsync()
     {
+        if (HardwareSafety.ReadOnly)
+        {
+            AppEffectStatus.Text = $"Modo seguro: nada é escrito nos LEDs (apague {HardwareSafety.SafeModeMarkerPath} e reabra o app para sair).";
+            AppEffectStatus.Visibility = Visibility.Visible;
+            return;
+        }
+
         ISoftwareEffect? boardApp = BoardEditor.BuildAppEffect(CpuTemperature, out string? boardError);
         ISoftwareEffect? ramApp = null;
         string? ramError = null;

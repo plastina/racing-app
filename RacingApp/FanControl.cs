@@ -60,6 +60,10 @@ public sealed class FanController
     // Curves ramp up at once but down at most this much per tick (1 s), so short load spikes don't make fans pump.
     private const float MaxStepDown = 3;
 
+    // Smaller duty changes are not written: a 1-2 % step is inaudible, and Tctl jitter would otherwise rewrite the
+    // Super I/O almost every second. Going to/from the BIOS and to 100 % are always written.
+    private const float MinChange = 3;
+
     private readonly HardwareService _hardware;
     private readonly object _sync = new();
     private readonly Dictionary<int, FanSettings> _settings = new();
@@ -97,7 +101,7 @@ public sealed class FanController
             {
                 _written.TryGetValue(channel.Index, out float? previous);
                 float? target = Target(channel, readings, previous);
-                if (target == previous || (target is float t && previous is float p && Math.Abs(t - p) < 0.5f))
+                if (target == previous || (target is float t && previous is float p && t < 100 && Math.Abs(t - p) < MinChange))
                     continue;
 
                 _hardware.SetFanDuty(channel, target);

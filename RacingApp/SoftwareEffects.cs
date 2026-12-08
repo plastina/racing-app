@@ -34,6 +34,12 @@ public interface ISoftwareEffect
 {
     string Name { get; }
 
+    /// <summary>
+    /// How often a frame is pushed. Each RAM frame can cost up to ~50 SMBus transactions on the bus the SPD EEPROMs
+    /// share, so effects ask for no more than they need.
+    /// </summary>
+    int FramesPerSecond => 10;
+
     /// <summary>Frame at <paramref name="seconds"/> since the effect started.</summary>
     EffectFrame Render(double seconds);
 }
@@ -49,6 +55,10 @@ public sealed class TemperatureEffect : ISoftwareEffect
     private readonly float _min;
     private readonly float _max;
     private double _smoothed = double.NaN;
+    private double _lastSeconds;
+
+    // The temperature is only read once a second anyway: 2 frames/s is plenty.
+    public int FramesPerSecond => 2;
 
     public TemperatureEffect(Func<float?> temperature, float min, float max)
     {
@@ -66,8 +76,11 @@ public sealed class TemperatureEffect : ISoftwareEffect
         LastTemperature = _temperature();
         double target = LastTemperature is float t ? Math.Clamp((t - _min) / (_max - _min), 0, 1) : 0;
 
-        // Ease toward the target so a temperature spike fades in instead of jumping.
-        _smoothed = double.IsNaN(_smoothed) ? target : _smoothed + (target - _smoothed) * 0.08;
+        // Ease toward the target so a temperature spike fades in instead of jumping (time constant ~1.5 s,
+        // independent of the frame rate).
+        double alpha = 1 - Math.Exp(-Math.Max(seconds - _lastSeconds, 0) / 1.5);
+        _lastSeconds = seconds;
+        _smoothed = double.IsNaN(_smoothed) ? target : _smoothed + (target - _smoothed) * alpha;
         Rgb color = _smoothed < 0.5 ? Rgb.Lerp(Cold, Warm, _smoothed * 2) : Rgb.Lerp(Warm, Hot, (_smoothed - 0.5) * 2);
         return new EffectFrame(color, Enumerable.Repeat(color, RamLedController.Leds).ToArray());
     }
@@ -179,7 +192,6 @@ public sealed class DimmPatternEffect : ISoftwareEffect
 /// </summary>
 public sealed class SoftwareEffectEngine
 {
-    private const int FramesPerSecond = 20;
     private const int MaxConsecutiveFailures = 10;
 
     private readonly LedController? _board;
@@ -249,7 +261,9 @@ public sealed class SoftwareEffectEngine
         }
 
         var clock = Stopwatch.StartNew();
-        var frameTime = TimeSpan.FromSeconds(1.0 / FramesPerSecond);
+        int fps = Math.Max(board is null ? 1 : boardEffect!.FramesPerSecond, ram is null ? 1 : ramEffect!.FramesPerSecond);
+        var frameTime = TimeSpan.FromSeconds(1.0 / Math.Clamp(fps, 1, 10));
+        HardwareLog.Event($"Efeito do app iniciado: placa={boardEffect?.Name ?? "-"} memórias={ramEffect?.Name ?? "-"} {fps} quadros/s");
         int frames = 0, failures = 0;
         double lastReport = 0;
         while (!token.IsCancellationRequested)
@@ -263,6 +277,7 @@ public sealed class SoftwareEffectEngine
             failures = ok ? 0 : failures + 1;
             if (failures >= MaxConsecutiveFailures)
             {
+                HardwareLog.Event($"Efeito do app interrompido após {failures} falhas seguidas");
                 Status?.Invoke("Efeito do app interrompido: os controladores pararam de responder.");
                 return;
             }
