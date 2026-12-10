@@ -4,8 +4,9 @@ using System.Text;
 namespace RacingApp;
 
 /// <summary>
-/// Headless mode (<c>RacingApp.exe --apply-saved</c>): re-applies the saved lighting and exits. Used by the
-/// logon task, because the LED chips fall back to the BIOS configuration after a power cycle.
+/// Headless mode (<c>RacingApp.exe --apply-saved</c>): re-applies the saved lighting and exits, for running by hand
+/// or from a script (the LED chips fall back to the BIOS configuration after a power cycle). The logon task no longer
+/// uses it: it starts the app with <c>--tray</c> (see <see cref="StartupTask"/>), which re-applies the lighting itself.
 /// </summary>
 public static class StartupApplier
 {

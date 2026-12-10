@@ -73,6 +73,23 @@ coloca o novo no lugar e o reinicia; a nova instância espera a antiga restaurar
 apaga o `.old`. Como o caminho do exe não muda, a tarefa de inicialização continua válida. Builds locais
 (versão `0.0.0`) nunca se atualizam.
 
+## Diagnóstico de travamentos e desligamentos
+
+Cada função que mexe no hardware pode ser desligada sozinha, para descobrir qual delas (se alguma) causa um problema.
+Use a opção na linha de comando ou crie, em `%APPDATA%\RacingStudio`, um arquivo vazio com o nome da coluna
+"Arquivo". O arquivo também vale para a tarefa de logon. Apague o arquivo e reabra o app para voltar ao normal.
+
+| Opção | Arquivo | Efeito |
+| --- | --- | --- |
+| `--sensors-only` | `sensors-only` | Só lê CPU e Super I/O; o SMBus nunca é acessado (sem LEDs, sem leitura de SPD). Inclui as três abaixo. |
+| `--safe` | `safe-mode` | Lê tudo, mas não escreve nada (nem LEDs, nem fans). |
+| `--no-effects` | `no-effects` | Sem efeitos calculados pelo app (as escritas contínuas por quadro); um efeito do app vira a cor estática. |
+| `--no-fans` | `no-fans` | Nunca escreve no Super I/O; todas as fans ficam com a BIOS. |
+
+As opções ativas aparecem no topo da janela e na linha de início do app em `hw-AAAA-MM-DD.log`, junto com toda escrita
+no hardware, falhas de leitura dos sensores e erros fatais. Sugestão: alguns dias em `sensors-only`; se os problemas
+pararem, passe para `no-effects`, depois sem opção nenhuma.
+
 ## Compilar e abrir
 
 ```powershell

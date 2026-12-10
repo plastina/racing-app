@@ -34,6 +34,7 @@ public partial class MainWindow : Window
     private string _fanSummary = "";
     private bool _fanFailsafeShown;
     private bool _refreshing;
+    private int _sensorFailures;
     private bool _loadingStartupState;
     private readonly TrayIcon _tray;
     private bool _exitRequested;
@@ -161,7 +162,7 @@ public partial class MainWindow : Window
         BoardText.Text = $"{_hardware.BoardManufacturer} {_hardware.BoardName}" +
                          (_hardware.Profile is null ? " · sem perfil no Config.ini" : " · perfil BIOSTAR carregado") +
                          (_hardware.HasHardwareAccess ? "" : "  ⚠ sem administrador ou PawnIO: leituras limitadas") +
-                         (HardwareSafety.ReadOnly ? "  · MODO SEGURO: só leitura, nada é escrito em fans ou LEDs" : "");
+                         (HardwareSafety.Describe() is string diagnostic ? $"  · {diagnostic}" : "");
 
         _timer.Tick += async (_, _) => await RefreshSensorsAsync();
         _timer.Start();
@@ -285,7 +286,23 @@ public partial class MainWindow : Window
         _refreshing = true;
         try
         {
-            IReadOnlyList<SensorReading> readings = await Task.Run(_hardware.ReadSensors);
+            IReadOnlyList<SensorReading> readings;
+            try
+            {
+                readings = await Task.Run(_hardware.ReadSensors);
+            }
+            catch (Exception ex)
+            {
+                await OnSensorReadFailedAsync(ex);
+                return;
+            }
+
+            if (_sensorFailures > 0)
+            {
+                HardwareLog.Event($"Leitura dos sensores voltou após {_sensorFailures} falha(s)");
+                _sensorFailures = 0;
+            }
+
             SensorReading? cpu = readings.FirstOrDefault(r => r.Type == SensorType.Temperature && r.Label.Contains("Tctl"))
                                  ?? readings.FirstOrDefault(r => r.Type == SensorType.Temperature && r.Label.StartsWith("CPU"));
             _cpuTemperature = cpu?.Value ?? float.NaN;
@@ -304,16 +321,54 @@ public partial class MainWindow : Window
                 }
                 catch (Exception ex)
                 {
+                    HardwareLog.Event($"Erro ao escrever nas fans: {ex.GetType().Name}: {ex.Message}");
                     FanStatus.Text = $"Erro ao escrever nas fans: {ex.Message}";
                 }
 
-                UpdateFanRows(readings, fans.FailsafeActive);
+                UpdateFanRows(readings, fans.FailsafeActive, fans.TemperatureMissing);
             }
         }
         finally
         {
             _refreshing = false;
         }
+    }
+
+    /// <summary>
+    /// A sensor read threw (LibreHardwareMonitor, PawnIO or the Super I/O). Before, the exception escaped the timer's
+    /// async void handler and killed the app without handing the fans back to the BIOS. Now the app keeps running, the
+    /// CPU temperature counts as unknown and the fans the app controls go to 100 % until the reads come back.
+    /// </summary>
+    private async Task OnSensorReadFailedAsync(Exception ex)
+    {
+        if (_sensorFailures++ == 0)
+            HardwareLog.Event($"Leitura dos sensores falhou: {ex.GetType().Name}: {ex.Message}");
+
+        _cpuTemperature = float.NaN;
+        if (_fanController is not FanController fans)
+            return;
+
+        try
+        {
+            await Task.Run(() => fans.Tick(Array.Empty<SensorReading>(), null));
+        }
+        catch (Exception fanEx)
+        {
+            HardwareLog.Event($"Failsafe das fans falhou: {fanEx.GetType().Name}: {fanEx.Message}");
+        }
+
+        UpdateFanRows(Array.Empty<SensorReading>(), fans.FailsafeActive, fans.TemperatureMissing);
+    }
+
+    /// <summary>
+    /// Last resort, called by <see cref="App"/> when an exception is about to end the process: hand every fan back to
+    /// the BIOS and close LibreHardwareMonitor (which restores its own defaults), so nothing stays on a manual duty.
+    /// </summary>
+    public void EmergencyRestore()
+    {
+        _timer.Stop();
+        _fanController?.RestoreBios();
+        _hardware?.Dispose();
     }
 
     private static void Update(ObservableCollection<SensorRow> rows, IEnumerable<SensorReading> readings, string format, string unit)
@@ -336,6 +391,12 @@ public partial class MainWindow : Window
         if (_hardware is null || !_hardware.HasHardwareAccess)
         {
             LedStatus.Text = "Placa: abra o app como administrador com o PawnIO instalado.";
+            return;
+        }
+
+        if (HardwareSafety.SensorsOnly)
+        {
+            LedStatus.Text = "Placa: diagnóstico só sensores, o SMBus não é acessado.";
             return;
         }
 
@@ -367,6 +428,12 @@ public partial class MainWindow : Window
         if (_hardware is null || !_hardware.HasHardwareAccess)
         {
             RamStatus.Text = "Memórias: indisponíveis sem administrador e PawnIO.";
+            return;
+        }
+
+        if (HardwareSafety.SensorsOnly)
+        {
+            RamStatus.Text = "Memórias: diagnóstico só sensores, o SMBus não é acessado.";
             return;
         }
 
@@ -402,6 +469,12 @@ public partial class MainWindow : Window
         if (_hardware is null || !_hardware.HasHardwareAccess)
         {
             FanStatus.Text = "Fans: abra o app como administrador com o PawnIO instalado.";
+            return;
+        }
+
+        if (HardwareSafety.NoFans)
+        {
+            FanStatus.Text = "Fans: diagnóstico ativo, todas ficam no controle da BIOS e o app não escreve no Super I/O.";
             return;
         }
 
@@ -489,7 +562,7 @@ public partial class MainWindow : Window
             : "Fans controladas pelo app enquanto ele estiver aberto (inclusive na bandeja); ao sair, voltam ao BIOS. " +
               $"Com a CPU acima de {FanController.FailsafeTemperature:0} °C, todas vão a 100 %.";
 
-    private void UpdateFanRows(IReadOnlyList<SensorReading> readings, bool failsafe)
+    private void UpdateFanRows(IReadOnlyList<SensorReading> readings, bool failsafe, bool temperatureMissing)
     {
         foreach (FanChannelView view in _fanViews)
         {
@@ -502,9 +575,9 @@ public partial class MainWindow : Window
         {
             _fanFailsafeShown = failsafe;
             FanStatus.Foreground = (System.Windows.Media.Brush)FindResource(failsafe ? "Alert" : "SilkDim");
-            FanStatus.Text = failsafe
-                ? $"⚠ CPU acima de {FanController.FailsafeTemperature:0} °C: fans controladas pelo app em 100 %."
-                : _fanSummary;
+            FanStatus.Text = !failsafe ? _fanSummary
+                : temperatureMissing ? "⚠ Sem leitura da temperatura da CPU: fans controladas pelo app em 100 %."
+                : $"⚠ CPU acima de {FanController.FailsafeTemperature:0} °C: fans controladas pelo app em 100 %.";
         }
     }
 
@@ -567,6 +640,16 @@ public partial class MainWindow : Window
             return;
         }
 
+        // Diagnostic: no per-frame writes. An app effect becomes the chips' static mode in the editor's colour.
+        bool effectsBlocked = HardwareSafety.NoEffects && (boardApp is not null || ramApp is not null);
+        if (effectsBlocked)
+        {
+            boardApp = null;
+            ramApp = null;
+        }
+
+        LedEffect? boardChipEffect = BoardEditor.SelectedEffect as LedEffect ?? (effectsBlocked ? LedEffect.All[0] : null);
+
         SetBusy(true);
         try
         {
@@ -576,7 +659,7 @@ public partial class MainWindow : Window
             Rgb boardColor = BoardEditor.Color, ramColor = default;
             byte boardMode = 0, boardSpeed = BoardEditor.Speed, ramMode = 1;
 
-            if (_leds is not null && boardApp is null && BoardEditor.SelectedEffect is LedEffect boardEffect)
+            if (_leds is not null && boardApp is null && boardChipEffect is LedEffect boardEffect)
             {
                 boardMode = boardEffect.RegisterValue;
                 boardOk = await Task.Run(() => _leds.Apply(boardColor, boardMode, boardSpeed));
@@ -587,7 +670,7 @@ public partial class MainWindow : Window
 
             if (_ram is not null && ramApp is null)
             {
-                (ramColor, ramMode) = IsSynced && BoardEditor.SelectedEffect is LedEffect followed
+                (ramColor, ramMode) = IsSynced && boardChipEffect is LedEffect followed
                     ? (BoardEditor.Color, followed.RamMode)
                     : (RamEditor.Color, (RamEditor.SelectedEffect as RamLedEffect)?.Mode ?? (byte)1);
                 ramOk = await Task.Run(() => _ram.Apply(ramColor, ramMode));
@@ -608,6 +691,11 @@ public partial class MainWindow : Window
                 if (ramApp is not null)
                     RamStatus.Text = $"Memórias: {ramApp.Name} (efeito do app{(IsSynced ? ", seguindo a placa" : "")})";
                 AppEffectStatus.Text = "Efeito do app iniciando...";
+                AppEffectStatus.Visibility = Visibility.Visible;
+            }
+            else if (effectsBlocked)
+            {
+                AppEffectStatus.Text = "Diagnóstico sem efeitos do app: aplicada a cor estática no lugar do efeito.";
                 AppEffectStatus.Visibility = Visibility.Visible;
             }
         }

@@ -22,8 +22,12 @@ public sealed class HardwareService : IDisposable
         IsAdmin = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
         IsPawnIoInstalled = PawnIo.IsInstalled;
 
-        // Memory monitoring makes LibreHardwareMonitor register its PawnIO SMBus bridge (needed for the LEDs).
-        _computer = new Computer { IsMotherboardEnabled = true, IsCpuEnabled = true, IsMemoryEnabled = true };
+        // Memory monitoring makes LibreHardwareMonitor register its PawnIO SMBus bridge (needed for the LEDs) and read
+        // the SPD EEPROMs. The sensors-only diagnostic leaves it off so nothing in the app touches the SMBus.
+        _computer = new Computer
+        {
+            IsMotherboardEnabled = true, IsCpuEnabled = true, IsMemoryEnabled = !HardwareSafety.SensorsOnly,
+        };
         _computer.Open();
 
         BoardManufacturer = _computer.SMBios.Board?.ManufacturerName?.Trim() ?? "";
@@ -106,7 +110,7 @@ public sealed class HardwareService : IDisposable
     /// <summary>Sets a header's duty in percent, or hands it back to the BIOS with null.</summary>
     public void SetFanDuty(FanChannel channel, float? percent)
     {
-        if (HardwareSafety.ReadOnly)
+        if (HardwareSafety.ReadOnly || HardwareSafety.NoFans)
             return;
 
         lock (Gate)
@@ -131,6 +135,9 @@ public sealed class HardwareService : IDisposable
 
     private SMBusInterface? FindPiix4Bus(int port)
     {
+        if (HardwareSafety.SensorsOnly)
+            return null;
+
         lock (Gate)
         {
             var matches = SMBusManager.RegisteredSMBuses

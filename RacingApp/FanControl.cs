@@ -81,6 +81,9 @@ public sealed class FanController
 
     public bool FailsafeActive { get; private set; }
 
+    /// <summary>True when the failsafe is on because the CPU temperature could not be read at all.</summary>
+    public bool TemperatureMissing { get; private set; }
+
     public void Configure(IEnumerable<FanSettings> settings)
     {
         lock (_sync)
@@ -91,12 +94,18 @@ public sealed class FanController
         }
     }
 
-    /// <summary>Computes and writes every header's duty. Runs off the UI thread, once per sensor refresh.</summary>
+    /// <summary>
+    /// Computes and writes every header's duty. Runs off the UI thread, once per sensor refresh. A missing CPU
+    /// temperature (null or NaN: the sensor vanished or the read failed) counts as overheating: the headers the app
+    /// controls go to 100 % rather than sitting on a low fixed duty with nothing watching the CPU. Headers left to the
+    /// BIOS are not touched.
+    /// </summary>
     public void Tick(IReadOnlyList<SensorReading> readings, float? cpuTemperature)
     {
         lock (_sync)
         {
-            FailsafeActive = cpuTemperature >= FailsafeTemperature;
+            TemperatureMissing = cpuTemperature is not float temperature || float.IsNaN(temperature);
+            FailsafeActive = TemperatureMissing || cpuTemperature >= FailsafeTemperature;
             foreach (FanChannel channel in Channels)
             {
                 _written.TryGetValue(channel.Index, out float? previous);

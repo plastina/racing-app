@@ -26,13 +26,62 @@ public static class HardwareSafety
 
     private static readonly Lazy<Mutex?> SmbusMutex = new(OpenSmbusMutex);
 
-    public static string SafeModeMarkerPath { get; } = Path.Combine(LightingSettings.FolderPath, "safe-mode");
+    public static string SafeModeMarkerPath => MarkerPath("safe-mode");
 
     /// <summary>True when no hardware writes may happen. Set once at startup.</summary>
     public static bool ReadOnly { get; private set; }
 
-    public static void Configure(string[] args) =>
-        ReadOnly = args.Contains("--safe") || File.Exists(SafeModeMarkerPath);
+    /// <summary>
+    /// Diagnostic: no app-computed lighting effects (the continuous per-frame SMBus writes). An app effect the user
+    /// picked is replaced by the static colour on the chips. Chip effects and one-off applies still work.
+    /// </summary>
+    public static bool NoEffects { get; private set; }
+
+    /// <summary>Diagnostic: the Super I/O is never written; every fan header stays on the BIOS control.</summary>
+    public static bool NoFans { get; private set; }
+
+    /// <summary>
+    /// Diagnostic: the SMBus is never touched (no LED reads or writes, no SPD scan by LibreHardwareMonitor); only the
+    /// CPU and Super I/O sensors are read. Implies <see cref="ReadOnly"/>, <see cref="NoEffects"/> and
+    /// <see cref="NoFans"/>.
+    /// </summary>
+    public static bool SensorsOnly { get; private set; }
+
+    public static string MarkerPath(string name) => Path.Combine(LightingSettings.FolderPath, name);
+
+    /// <summary>
+    /// Reads the switches from the command line (<c>--safe</c>, <c>--no-effects</c>, <c>--no-fans</c>,
+    /// <c>--sensors-only</c>) or from marker files of the same name (without the dashes; <c>safe-mode</c> for
+    /// <c>--safe</c>) in <c>%APPDATA%\RacingStudio</c>, so they also apply to the logon task.
+    /// </summary>
+    public static void Configure(string[] args)
+    {
+        bool On(string flag, string marker) => args.Contains(flag) || File.Exists(MarkerPath(marker));
+
+        SensorsOnly = On("--sensors-only", "sensors-only");
+        ReadOnly = SensorsOnly || On("--safe", "safe-mode");
+        NoEffects = SensorsOnly || On("--no-effects", "no-effects");
+        NoFans = SensorsOnly || On("--no-fans", "no-fans");
+    }
+
+    /// <summary>Short description of the active switches for the log and the window, or null when none is on.</summary>
+    public static string? Describe()
+    {
+        var parts = new List<string>();
+        if (SensorsOnly)
+            parts.Add("só sensores (SMBus nunca acessado)");
+        else
+        {
+            if (ReadOnly)
+                parts.Add("modo seguro (nenhuma escrita)");
+            if (NoEffects)
+                parts.Add("sem efeitos do app");
+            if (NoFans)
+                parts.Add("fans sempre na BIOS");
+        }
+
+        return parts.Count == 0 ? null : "DIAGNÓSTICO: " + string.Join(", ", parts);
+    }
 
     /// <summary>
     /// Acquires the global SMBus mutex for the caller's whole operation; returns null (and logs it) when another

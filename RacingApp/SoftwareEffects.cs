@@ -219,6 +219,13 @@ public sealed class SoftwareEffectEngine
         if (IsRunning)
             throw new InvalidOperationException("Um efeito já está rodando.");
 
+        // Second line of defence; the window already applies the static colour instead.
+        if (HardwareSafety.NoEffects)
+        {
+            HardwareLog.Event("Efeito do app bloqueado pelo diagnóstico --no-effects");
+            return;
+        }
+
         LedController? board = boardEffect is null ? null : _board;
         RamLedController? ram = ramEffect is null ? null : _ram;
         _cancel = new CancellationTokenSource();
