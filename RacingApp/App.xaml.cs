@@ -10,14 +10,26 @@ public partial class App : Application
 
     private Mutex? _instanceMutex;
     private EventWaitHandle? _showEvent;
+    private MainWindow? _window;
+    private int _fatalHandled;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
 
+        // Without these, an exception in a timer or a background task ends the process without OnClosed, i.e. without
+        // giving the fans back to the BIOS. The process still ends (state after an unknown failure can't be trusted).
+        DispatcherUnhandledException += (_, args) => OnFatal("interface", args.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, args) => OnFatal("thread", args.ExceptionObject as Exception);
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            HardwareLog.Event($"Exceção não observada em tarefa: {args.Exception.GetBaseException().Message}");
+            args.SetObserved();
+        };
+
         HardwareSafety.Configure(e.Args);
         HardwareLog.Event($"Racing Studio {Updater.CurrentVersion} iniciado ({string.Join(' ', e.Args)})" +
-                          (HardwareSafety.ReadOnly ? " em MODO SEGURO: nenhuma escrita no hardware" : ""));
+                          (HardwareSafety.Describe() is string diagnostic ? $" · {diagnostic}" : ""));
 
         if (e.Args.Contains("--apply-saved"))
         {
@@ -43,6 +55,7 @@ public partial class App : Application
 
         bool startInTray = e.Args.Contains("--tray");
         var window = new MainWindow { StartInTray = startInTray };
+        _window = window;
         if (startInTray)
         {
             // Never shown until the tray icon is clicked. Showing it minimized and hiding it afterwards left the
@@ -63,6 +76,23 @@ public partial class App : Application
         })
         { IsBackground = true, Name = "RacingStudio.ShowListener" };
         listener.Start();
+    }
+
+    private void OnFatal(string where, Exception? ex)
+    {
+        if (Interlocked.Exchange(ref _fatalHandled, 1) != 0)
+            return;
+
+        HardwareLog.Event($"ERRO FATAL ({where}): {ex?.GetType().Name}: {ex?.Message}");
+        HardwareLog.Event($"Pilha: {ex?.StackTrace?.Replace(Environment.NewLine, " | ")}");
+        if (_window is MainWindow window)
+        {
+            // Off this thread and bounded: the failure may have happened while a hardware lock was held.
+            bool done = Task.Run(window.EmergencyRestore).Wait(TimeSpan.FromSeconds(3));
+            HardwareLog.Event(done ? "Fans devolvidas à BIOS antes de fechar" : "Não deu para devolver as fans à BIOS em 3 s");
+        }
+
+        HardwareLog.Flush();
     }
 
     protected override void OnExit(ExitEventArgs e)

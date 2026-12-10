@@ -67,6 +67,12 @@ public sealed class LedController
     {
         lock (_gate)
         {
+            // Same rule as the writes: the six reads form one snapshot, so no other program may touch the bus between
+            // them (HWiNFO polls this controller too).
+            using IDisposable? hold = HardwareSafety.HoldSmbus("ler o LED da placa");
+            if (hold is null)
+                return null;
+
             int enable = _bus.i2c_smbus_read_byte_data(Address, EnableRegister);
             int mode = _bus.i2c_smbus_read_byte_data(Address, ModeRegister);
             int speed = _bus.i2c_smbus_read_byte_data(Address, SpeedRegister);
