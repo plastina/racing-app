@@ -38,6 +38,11 @@ public partial class MainWindow : Window
     private bool _loadingStartupState;
     private readonly TrayIcon _tray;
     private bool _exitRequested;
+
+    // Set once the window starts closing for real. Requests to show it can still arrive after that: a tray click
+    // queued while OnClosed blocks restoring the lighting, the second-instance signal, a balloon click. WPF throws
+    // if Show is called on a closed window, which used to crash the app on the way out.
+    private bool _closing;
     private bool _trayHintShown;
     private bool _initialized;
     private UpdateInfo? _pendingUpdate;
@@ -85,6 +90,9 @@ public partial class MainWindow : Window
 
     public void ShowFromTray()
     {
+        if (_closing || Dispatcher.HasShutdownStarted)
+            return;
+
         Show();
         if (WindowState == WindowState.Minimized)
             WindowState = WindowState.Normal;
@@ -95,6 +103,9 @@ public partial class MainWindow : Window
 
     private void ExitFromTray()
     {
+        if (_closing)
+            return;
+
         _exitRequested = true;
         Close();
     }
@@ -106,7 +117,11 @@ public partial class MainWindow : Window
     private void OnClosing(object? sender, CancelEventArgs e)
     {
         if (_exitRequested)
+        {
+            // WPF also refuses Show between Closing and Closed.
+            _closing = true;
             return;
+        }
 
         e.Cancel = true;
         Hide();
@@ -259,6 +274,11 @@ public partial class MainWindow : Window
 
     private void OnClosed(object? sender, EventArgs e)
     {
+        _closing = true;
+
+        // Remove the tray icon first: the restore below can block the UI thread for a few seconds, and clicks on the
+        // icon meanwhile would otherwise be delivered after the window is gone.
+        _tray.Dispose();
         _timer.Stop();
         if (_engine is { IsRunning: true })
         {
@@ -274,7 +294,6 @@ public partial class MainWindow : Window
         // Closing the Computer also restores them, but say it explicitly: fans must never stay on a manual duty.
         _fanController?.RestoreBios();
         _hardware?.Dispose();
-        _tray.Dispose();
         Application.Current.Shutdown();
     }
 
