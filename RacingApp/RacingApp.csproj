@@ -34,6 +34,7 @@
   <ItemGroup>
     <!-- Shared with the console prototype. -->
     <Compile Include="..\RacingMonitor\BoardProfile.cs" Link="Shared\BoardProfile.cs" />
+    <Compile Include="..\RacingMonitor\Ite8625.cs" Link="Shared\Ite8625.cs" />
     <None Include="..\RacingMonitor\BoardConfig.ini" Link="BoardConfig.ini" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

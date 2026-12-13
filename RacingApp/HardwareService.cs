@@ -112,10 +112,29 @@ public sealed class HardwareService : IDisposable
         return channels;
     }
 
+    /// <summary>
+    /// The headers BIOSTAR labels in Config.ini, for <see cref="HardwareFanCurves"/>: PWM output #n drives FANn+1, as in
+    /// its FAN_Ctrl entries. Found without touching the Super I/O; empty without a board profile.
+    /// </summary>
+    public IReadOnlyList<FanChannel> BoardFanChannels()
+    {
+        var channels = new List<FanChannel>();
+        for (int i = 0; i < Ite8625Session.ChannelCount && Profile is not null; i++)
+        {
+            if (Profile.Fan(i) is not string label)
+                continue;
+            if (label.EndsWith(" Speed", StringComparison.OrdinalIgnoreCase))
+                label = label[..^" Speed".Length];
+            channels.Add(new FanChannel(i, label, "", null, label.Contains("CPU", StringComparison.OrdinalIgnoreCase), null));
+        }
+
+        return channels;
+    }
+
     /// <summary>Sets a header's duty in percent, or hands it back to the BIOS with null.</summary>
     public void SetFanDuty(FanChannel channel, float? percent)
     {
-        if (HardwareSafety.ReadOnly || HardwareSafety.NoFans || !HardwareSafety.AllowSuperIo)
+        if (HardwareSafety.ReadOnly || HardwareSafety.NoFans || !HardwareSafety.AllowSuperIo || channel.Control is null)
             return;
 
         lock (Gate)

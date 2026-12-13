@@ -20,10 +20,22 @@ the index between those two steps; if the register the BIOS then reads holds 0x7
 an emergency thermal shutdown (Kernel-Power 86) on a cold PC. The global ISA bus mutex doesn't help, since the BIOS
 ignores it.
 
-So the app and `RacingMonitor` never open the Super I/O unless asked to: the CPU temperature comes from the AMD sensor
-(Tctl over SMN), the fans stay on the BIOS curve and the LEDs keep working (they use the SMBus). To read board fans and
-voltages and control the fans anyway, start the app with `--superio` (or create the file `%APPDATA%\RacingStudio\superio`),
-or run `RacingMonitor --superio`, knowing the risk above. HWiNFO and BIOSTAR Racing GT EVO poll the same chip too.
+So the app and `RacingMonitor` never poll the Super I/O unless asked to: the CPU temperature comes from the AMD sensor
+(Tctl over SMN) and the LEDs keep working (they use the SMBus). To read board fans and voltages every second anyway,
+start the app with `--superio` (or create the file `%APPDATA%\RacingStudio\superio`), or run `RacingMonitor --superio`,
+knowing the risk above. HWiNFO and BIOSTAR Racing GT EVO poll the same chip too.
+
+### Fan control through the chip's own curve
+
+Without `--superio` the fan tab still works, but differently: each header's setting is written into the IT8625E's
+automatic fan control (SmartGuardian) in one burst of a few milliseconds, when the app starts with a saved curve, on
+Apply and after resuming from sleep. The chip then runs the curve by itself, with the app open or closed, until the
+next boot (the app writes it again when it starts). Every curve reaches 100 % at or below 85 °C; a fixed speed holds
+up to 70 °C and then ramps up. Curves follow the chip's own temperature inputs (TMPIN1 = CPU, TMPIN3 = system), there
+are no live RPM readings, and "BIOS" writes back the values the BIOS had programmed (kept in
+`%APPDATA%\RacingStudio\fan-chip.json`). Register layout from the Linux `it87` driver, checked on the board:
+`RacingMonitor --fan-registers` reads it once, and `RacingMonitor --fan-test <pwm> <t0> <p0> <t100>` tries a curve on
+one header for 10 s, compares the RPM and restores the BIOS values.
 
 ## Download
 

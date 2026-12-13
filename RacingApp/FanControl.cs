@@ -41,8 +41,11 @@ public sealed class FanSettings
     }
 }
 
-/// <summary>One PWM output of the Super I/O, with the tachometer that reads the same header.</summary>
-public sealed record FanChannel(int Index, string Label, string ControlKey, string? FanKey, bool IsCpu, IControl Control);
+/// <summary>
+/// One PWM output of the Super I/O, with the tachometer that reads the same header. <see cref="Control"/> is null when
+/// the header is driven through the chip's own curve (<see cref="HardwareFanCurves"/>) instead of LibreHardwareMonitor.
+/// </summary>
+public sealed record FanChannel(int Index, string Label, string ControlKey, string? FanKey, bool IsCpu, IControl? Control);
 
 /// <summary>
 /// Drives the fan headers from the sensor timer: fixed duty or a temperature curve per header, or hands the header
