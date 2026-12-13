@@ -42,10 +42,19 @@ public static class HardwareSafety
 
     /// <summary>
     /// Diagnostic: the SMBus is never touched (no LED reads or writes, no SPD scan by LibreHardwareMonitor); only the
-    /// CPU and Super I/O sensors are read. Implies <see cref="ReadOnly"/>, <see cref="NoEffects"/> and
-    /// <see cref="NoFans"/>.
+    /// CPU sensors (and the Super I/O ones, if <see cref="AllowSuperIo"/>) are read. Implies <see cref="ReadOnly"/>,
+    /// <see cref="NoEffects"/> and <see cref="NoFans"/>.
     /// </summary>
     public static bool SensorsOnly { get; private set; }
+
+    /// <summary>
+    /// Opt-in (<c>--superio</c> or the marker file <c>superio</c>): lets LibreHardwareMonitor open the board's Super I/O
+    /// (ITE IT8625E) for fan speeds, voltages and fan control. Off by default because the BIOS reads its thermal zone
+    /// (<c>\_TZ.THRM</c>) through the same index/data ports (0xA25/0xA26) with no lock at all: if the app moves the
+    /// index between the BIOS's write and read, the BIOS can read 0x7F from another register, take it as 127 °C (over
+    /// the 400 K <c>_CRT</c>) and Windows does an emergency thermal shutdown. No mutex helps, since the BIOS ignores them.
+    /// </summary>
+    public static bool AllowSuperIo { get; private set; }
 
     public static string MarkerPath(string name) => Path.Combine(LightingSettings.FolderPath, name);
 
@@ -62,6 +71,7 @@ public static class HardwareSafety
         ReadOnly = SensorsOnly || On("--safe", "safe-mode");
         NoEffects = SensorsOnly || On("--no-effects", "no-effects");
         NoFans = SensorsOnly || On("--no-fans", "no-fans");
+        AllowSuperIo = On("--superio", "superio");
     }
 
     /// <summary>Short description of the active switches for the log and the window, or null when none is on.</summary>
@@ -79,6 +89,9 @@ public static class HardwareSafety
             if (NoFans)
                 parts.Add("fans sempre na BIOS");
         }
+
+        if (AllowSuperIo)
+            parts.Add("Super I/O LIGADO (risco de desligamento térmico falso)");
 
         return parts.Count == 0 ? null : "DIAGNÓSTICO: " + string.Join(", ", parts);
     }

@@ -24,11 +24,16 @@ public sealed class HardwareService : IDisposable
 
         // Memory monitoring makes LibreHardwareMonitor register its PawnIO SMBus bridge (needed for the LEDs) and read
         // the SPD EEPROMs. The sensors-only diagnostic leaves it off so nothing in the app touches the SMBus.
+        // The motherboard (Super I/O) stays closed unless opted in: see HardwareSafety.AllowSuperIo. The CPU temperature
+        // still comes from the AMD sensor (Tctl over SMN), which never touches the IT8625E's 0xA25/0xA26 ports.
         _computer = new Computer
         {
-            IsMotherboardEnabled = true, IsCpuEnabled = true, IsMemoryEnabled = !HardwareSafety.SensorsOnly,
+            IsMotherboardEnabled = HardwareSafety.AllowSuperIo, IsCpuEnabled = true, IsMemoryEnabled = !HardwareSafety.SensorsOnly,
         };
         _computer.Open();
+        HardwareLog.Event(HardwareSafety.AllowSuperIo
+            ? "Super I/O (IT8625E) ABERTO: o app lê os sensores da placa a cada segundo"
+            : "Super I/O (IT8625E) fechado: o app não acessa as portas 0xA25/0xA26");
 
         BoardManufacturer = _computer.SMBios.Board?.ManufacturerName?.Trim() ?? "";
         BoardName = _computer.SMBios.Board?.ProductName?.Trim() ?? "";
@@ -110,7 +115,7 @@ public sealed class HardwareService : IDisposable
     /// <summary>Sets a header's duty in percent, or hands it back to the BIOS with null.</summary>
     public void SetFanDuty(FanChannel channel, float? percent)
     {
-        if (HardwareSafety.ReadOnly || HardwareSafety.NoFans)
+        if (HardwareSafety.ReadOnly || HardwareSafety.NoFans || !HardwareSafety.AllowSuperIo)
             return;
 
         lock (Gate)

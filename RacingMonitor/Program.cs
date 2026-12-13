@@ -4,7 +4,7 @@ using LibreHardwareMonitor.PawnIo;
 using RacingMonitor;
 
 // Read-only prototype: temperatures, fan speeds and voltages through LibreHardwareMonitor + PawnIO.
-// Usage: RacingMonitor [--once] [--all] [--board <name>] [--ini <path>] [--interval <ms>]
+// Usage: RacingMonitor [--once] [--all] [--superio] [--board <name>] [--ini <path>] [--interval <ms>]
 //        RacingMonitor --leds [--led-bus <index>]   (read-only LED MCU probe)
 
 bool once = args.Contains("--once");
@@ -30,9 +30,17 @@ if (!hardwareAccess)
     Console.WriteLine("       fans/tensões da placa não aparecem e os valores da CPU abaixo NÃO são confiáveis.");
 }
 
+// The board's Super I/O (ITE IT8625E) is only opened with --superio: the BIOS reads its ACPI thermal zone through
+// the same 0xA25/0xA26 ports without any lock, and a colliding access can make it read 127 °C and shut the PC down.
+bool superIo = args.Contains("--superio");
+if (superIo)
+    Console.WriteLine("Aviso: --superio lê o IT8625E pelas mesmas portas que a BIOS usa na zona térmica; use só por pouco tempo.");
+else
+    Console.WriteLine("Super I/O da placa fechado (use --superio para ler fans e tensões).");
+
 var computer = new Computer
 {
-    IsMotherboardEnabled = true,
+    IsMotherboardEnabled = superIo,
     IsCpuEnabled = true,
 };
 computer.Open();

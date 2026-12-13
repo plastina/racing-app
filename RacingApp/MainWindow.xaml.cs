@@ -491,6 +491,13 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (!HardwareSafety.AllowSuperIo)
+        {
+            FanStatus.Text = "Fans: na curva da BIOS. O app não acessa o Super I/O da placa, porque a BIOS lê a " +
+                             "temperatura de proteção pelas mesmas portas e um cruzamento causava desligamentos.";
+            return;
+        }
+
         if (HardwareSafety.NoFans)
         {
             FanStatus.Text = "Fans: diagnóstico ativo, todas ficam no controle da BIOS e o app não escreve no Super I/O.";
