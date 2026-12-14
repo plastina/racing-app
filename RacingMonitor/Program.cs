@@ -3,9 +3,11 @@ using LibreHardwareMonitor.Hardware;
 using LibreHardwareMonitor.PawnIo;
 using RacingMonitor;
 
-// Read-only prototype: temperatures, fan speeds and voltages through LibreHardwareMonitor + PawnIO.
-// Usage: RacingMonitor [--once] [--all] [--board <name>] [--ini <path>] [--interval <ms>]
+// Console prototype: temperatures, fan speeds and voltages through LibreHardwareMonitor + PawnIO.
+// Usage: RacingMonitor [--once] [--all] [--superio] [--board <name>] [--ini <path>] [--interval <ms>]
 //        RacingMonitor --leds [--led-bus <index>]   (read-only LED MCU probe)
+//        RacingMonitor --fan-registers              (one read of the IT8625E fan curve registers)
+//        RacingMonitor --fan-test <pwm> <t0> <p0> <t100> [--keep]  (tries a curve on one case fan, then restores it)
 
 bool once = args.Contains("--once");
 bool showAll = args.Contains("--all");
@@ -30,9 +32,30 @@ if (!hardwareAccess)
     Console.WriteLine("       fans/tensões da placa não aparecem e os valores da CPU abaixo NÃO são confiáveis.");
 }
 
+if (args.Contains("--fan-registers") || args.Contains("--fan-test"))
+{
+    if (!hardwareAccess)
+    {
+        Console.WriteLine("Erro: precisa de administrador e do PawnIO.");
+        Environment.ExitCode = 1;
+        return;
+    }
+
+    Environment.ExitCode = args.Contains("--fan-test") ? FanTest() : FanRegisters();
+    return;
+}
+
+// The board's Super I/O (ITE IT8625E) is only opened with --superio: the BIOS reads its ACPI thermal zone through
+// the same 0xA25/0xA26 ports without any lock, and a colliding access can make it read 127 °C and shut the PC down.
+bool superIo = args.Contains("--superio");
+if (superIo)
+    Console.WriteLine("Aviso: --superio lê o IT8625E pelas mesmas portas que a BIOS usa na zona térmica; use só por pouco tempo.");
+else
+    Console.WriteLine("Super I/O da placa fechado (use --superio para ler fans e tensões).");
+
 var computer = new Computer
 {
-    IsMotherboardEnabled = true,
+    IsMotherboardEnabled = superIo,
     IsCpuEnabled = true,
 };
 computer.Open();
@@ -68,6 +91,102 @@ finally
 }
 
 return;
+
+// One burst of reads: every PWM output's SmartGuardian registers and the six temperature inputs. Nothing is written.
+int FanRegisters()
+{
+    var clock = System.Diagnostics.Stopwatch.StartNew();
+    var channels = new List<SmartGuardianChannel>();
+    var temperatures = new List<sbyte>();
+    var rpms = new List<int>();
+    int operations;
+    using (Ite8625Session session = Ite8625Session.Open(TimeSpan.FromSeconds(1)))
+    {
+        for (int i = 0; i < Ite8625Session.ChannelCount; i++)
+            channels.Add(session.ReadChannel(i));
+        for (int input = 1; input <= 6; input++)
+            temperatures.Add(session.ReadTemperature(input));
+        for (int fan = 1; fan <= 5; fan++)
+            rpms.Add(session.ReadFanRpm(fan));
+        operations = session.PortOperations;
+    }
+
+    clock.Stop();
+    Console.WriteLine($"\nIT8625E lido em {clock.Elapsed.TotalMilliseconds:0.0} ms ({operations} chamadas ao PawnIO).");
+    Console.WriteLine("Temperaturas: " + string.Join("  ", temperatures.Select((t, i) => $"TMPIN{i + 1}={t} °C")));
+    Console.WriteLine("Fans:         " + string.Join("  ", rpms.Select((r, i) => $"FAN{i + 1}={r} RPM")));
+    foreach (SmartGuardianChannel channel in channels)
+        Console.WriteLine($"  {channel.Describe()}");
+    return 0;
+}
+
+// Programs one fan output with a linear curve (the CPU ones only above the BIOS curve), checks the fan's speed follows it, and then writes the
+// BIOS values back. Three short bursts, 10 s apart. Usage: --fan-test <pwm 3-5> <start °C> <start %> <100 % at °C> [--keep]
+int FanTest()
+{
+    int i = Array.IndexOf(args, "--fan-test");
+    if (args.Length < i + 5 || !int.TryParse(args[i + 1], out int pwm) || !int.TryParse(args[i + 2], out int startTemp) ||
+        !float.TryParse(args[i + 3], out float startPercent) || !int.TryParse(args[i + 4], out int fullTemp))
+    {
+        Console.WriteLine("Uso: --fan-test <pwm 3-5> <temp. inicial °C> <velocidade inicial %> <temp. de 100 % °C> [--keep]");
+        return 2;
+    }
+
+    // The CPU outputs (PWM1/PWM2) may only be tried with a curve at or above the BIOS's (45 % from 50 °C, 100 % at 80 °C).
+    if (pwm is < 1 or > 5 || (pwm <= 2 && (startPercent < 50 || fullTemp > 80)))
+    {
+        Console.WriteLine("Por segurança: PWM1 a PWM5, e nas fans da CPU (PWM1/PWM2) só curvas acima da BIOS (≥ 50 %, 100 % até 80 °C).");
+        return 2;
+    }
+
+    if (startTemp < 20 || fullTemp > 85 || fullTemp <= startTemp || startPercent is < 0 or > 100)
+    {
+        Console.WriteLine("Valores fora do permitido: 20 °C ≤ inicial < 100 % ≤ 85 °C e velocidade de 0 a 100 %.");
+        return 2;
+    }
+
+    SmartGuardianChannel original, target, actual;
+    int rpmBefore, rpmAfter;
+    using (Ite8625Session session = Ite8625Session.Open(TimeSpan.FromSeconds(1)))
+    {
+        original = session.ReadChannel(pwm - 1);
+        rpmBefore = session.ReadFanRpm(pwm);
+        target = original.WithCurve(1, startTemp, startPercent, (100 - startPercent) / (fullTemp - startTemp), fullTemp);
+        actual = session.WriteChanges(original, target);
+    }
+
+    Console.WriteLine($"\nAntes:    {original.Describe()}  ·  FAN{pwm} {rpmBefore} RPM");
+    Console.WriteLine($"Gravado:  {target.Describe()}");
+    Console.WriteLine($"Lido:     {actual.Describe()}");
+    Thread.Sleep(TimeSpan.FromSeconds(10));
+    sbyte temperature;
+    using (Ite8625Session session = Ite8625Session.Open(TimeSpan.FromSeconds(1)))
+    {
+        rpmAfter = session.ReadFanRpm(pwm);
+        temperature = session.ReadTemperature(1);
+    }
+
+    Console.WriteLine($"10 s depois: FAN{pwm} {rpmAfter} RPM com TMPIN1 = {temperature} °C " +
+                      $"(a curva pede {target.PercentAt(temperature):0} %)");
+    if (args.Contains("--keep"))
+    {
+        Console.WriteLine("Curva mantida (--keep). A BIOS volta a dela no próximo boot.");
+        return 0;
+    }
+
+    int rpmRestored;
+    using (Ite8625Session session = Ite8625Session.Open(TimeSpan.FromSeconds(1)))
+    {
+        SmartGuardianChannel back = session.WriteChanges(session.ReadChannel(pwm - 1), original);
+        Console.WriteLine($"Devolvido: {back.Describe()}{(back == original ? "" : "  ATENÇÃO: diferente do original")}");
+    }
+
+    Thread.Sleep(TimeSpan.FromSeconds(10));
+    using (Ite8625Session session = Ite8625Session.Open(TimeSpan.FromSeconds(1)))
+        rpmRestored = session.ReadFanRpm(pwm);
+    Console.WriteLine($"10 s depois: FAN{pwm} {rpmRestored} RPM (configuração da BIOS)");
+    return 0;
+}
 
 string? Option(string name)
 {

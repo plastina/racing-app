@@ -24,11 +24,16 @@ public sealed class HardwareService : IDisposable
 
         // Memory monitoring makes LibreHardwareMonitor register its PawnIO SMBus bridge (needed for the LEDs) and read
         // the SPD EEPROMs. The sensors-only diagnostic leaves it off so nothing in the app touches the SMBus.
+        // The motherboard (Super I/O) stays closed unless opted in: see HardwareSafety.AllowSuperIo. The CPU temperature
+        // still comes from the AMD sensor (Tctl over SMN), which never touches the IT8625E's 0xA25/0xA26 ports.
         _computer = new Computer
         {
-            IsMotherboardEnabled = true, IsCpuEnabled = true, IsMemoryEnabled = !HardwareSafety.SensorsOnly,
+            IsMotherboardEnabled = HardwareSafety.AllowSuperIo, IsCpuEnabled = true, IsMemoryEnabled = !HardwareSafety.SensorsOnly,
         };
         _computer.Open();
+        HardwareLog.Event(HardwareSafety.AllowSuperIo
+            ? "Super I/O (IT8625E) ABERTO: o app lê os sensores da placa a cada segundo"
+            : "Super I/O (IT8625E) fechado: o app não acessa as portas 0xA25/0xA26");
 
         BoardManufacturer = _computer.SMBios.Board?.ManufacturerName?.Trim() ?? "";
         BoardName = _computer.SMBios.Board?.ProductName?.Trim() ?? "";
@@ -107,10 +112,29 @@ public sealed class HardwareService : IDisposable
         return channels;
     }
 
+    /// <summary>
+    /// The headers BIOSTAR labels in Config.ini, for <see cref="HardwareFanCurves"/>: PWM output #n drives FANn+1, as in
+    /// its FAN_Ctrl entries. Found without touching the Super I/O; empty without a board profile.
+    /// </summary>
+    public IReadOnlyList<FanChannel> BoardFanChannels()
+    {
+        var channels = new List<FanChannel>();
+        for (int i = 0; i < Ite8625Session.ChannelCount && Profile is not null; i++)
+        {
+            if (Profile.Fan(i) is not string label)
+                continue;
+            if (label.EndsWith(" Speed", StringComparison.OrdinalIgnoreCase))
+                label = label[..^" Speed".Length];
+            channels.Add(new FanChannel(i, label, "", null, label.Contains("CPU", StringComparison.OrdinalIgnoreCase), null));
+        }
+
+        return channels;
+    }
+
     /// <summary>Sets a header's duty in percent, or hands it back to the BIOS with null.</summary>
     public void SetFanDuty(FanChannel channel, float? percent)
     {
-        if (HardwareSafety.ReadOnly || HardwareSafety.NoFans)
+        if (HardwareSafety.ReadOnly || HardwareSafety.NoFans || !HardwareSafety.AllowSuperIo || channel.Control is null)
             return;
 
         lock (Gate)

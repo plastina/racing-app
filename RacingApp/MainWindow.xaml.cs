@@ -31,6 +31,7 @@ public partial class MainWindow : Window
     private string? _cpuTemperatureKey;
     private IReadOnlyList<SensorReading> _lastReadings = Array.Empty<SensorReading>();
     private FanController? _fanController;
+    private HardwareFanCurves? _chipFans;
     private string _fanSummary = "";
     private bool _fanFailsafeShown;
     private bool _refreshing;
@@ -292,6 +293,8 @@ public partial class MainWindow : Window
         }
 
         // Closing the Computer also restores them, but say it explicitly: fans must never stay on a manual duty.
+        // Curves written into the chip (HardwareFanCurves) stay: the chip runs them by itself, failsafe included.
+        Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         _fanController?.RestoreBios();
         _hardware?.Dispose();
         Application.Current.Shutdown();
@@ -491,9 +494,15 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (HardwareSafety.NoFans)
+        if (HardwareSafety.NoFans || HardwareSafety.ReadOnly)
         {
             FanStatus.Text = "Fans: diagnóstico ativo, todas ficam no controle da BIOS e o app não escreve no Super I/O.";
+            return;
+        }
+
+        if (!HardwareSafety.AllowSuperIo)
+        {
+            await InitChipFansAsync();
             return;
         }
 
@@ -524,10 +533,117 @@ public partial class MainWindow : Window
         FanBiosButton.IsEnabled = true;
     }
 
-    private void OnFanApply(object sender, RoutedEventArgs e)
+    /// <summary>
+    /// Fans through the chip's own curves (see <see cref="HardwareFanCurves"/>): nothing reads the Super I/O every
+    /// second; a saved curve is written once now, and again on Apply and after resuming from sleep.
+    /// </summary>
+    private async Task InitChipFansAsync()
     {
+        IReadOnlyList<FanChannel> channels = _hardware!.BoardFanChannels();
+        if (channels.Count == 0)
+        {
+            FanStatus.Text = "Fans: na curva da BIOS (sem perfil desta placa no Config.ini para saber os conectores).";
+            return;
+        }
+
+        foreach (FanChannel channel in channels)
+            _fanViews.Add(new FanChannelView(channel, HardwareFanCurves.Sources, HardwareFanCurves.Sources[0].Key));
+        _chipFans = new HardwareFanCurves(channels);
+
+        List<FanSettings> saved = LightingSettings.Load()?.Fans ?? new List<FanSettings>();
+        foreach (FanSettings settings in saved)
+            _fanViews.FirstOrDefault(v => v.Channel.Index == settings.Index)?.SetSettings(settings);
+        foreach (FanChannelView view in _fanViews)
+            view.StatusText = "BIOS";
+
+        FanApplyButton.IsEnabled = true;
+        FanBiosButton.IsEnabled = true;
+        Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerModeChanged;
+
+        // With everything on the BIOS the chip is not touched at all.
+        if (saved.Any(s => s.Mode != FanMode.Bios && channels.Any(c => c.Index == s.Index)))
+            await ApplyChipFansAsync(saved);
+        else
+            FanStatus.Text = _fanSummary = DescribeFans(saved);
+    }
+
+    /// <summary>Writes the curves in one burst off the UI thread and shows what the chip now holds.</summary>
+    private async Task ApplyChipFansAsync(List<FanSettings> settings)
+    {
+        if (_chipFans is not HardwareFanCurves chip)
+            return;
+
+        FanApplyButton.IsEnabled = FanBiosButton.IsEnabled = false;
+        try
+        {
+            await Task.Run(() => chip.Apply(settings));
+            _fanSummary = DescribeFans(settings);
+            FanStatus.Text = _fanSummary;
+        }
+        catch (Exception ex)
+        {
+            HardwareLog.Event($"Erro ao gravar as curvas no chip: {ex.GetType().Name}: {ex.Message}");
+            FanStatus.Text = $"Não deu para gravar as curvas na placa ({ex.Message}); as fans ficaram na curva da BIOS.";
+        }
+        finally
+        {
+            FanApplyButton.IsEnabled = FanBiosButton.IsEnabled = true;
+        }
+
+        foreach (FanChannelView view in _fanViews)
+        {
+            int index = view.Channel.Index;
+            view.StatusText = chip.Programmed.TryGetValue(index, out var now)
+                ? (chip.Bios.TryGetValue(index, out var bios) && bios == now ? "BIOS · " : "") + now.Summary()
+                : "BIOS";
+        }
+    }
+
+    /// <summary>The BIOS may reprogram the chip on resume; write the saved curves again once the system has settled.</summary>
+    private void OnPowerModeChanged(object? sender, Microsoft.Win32.PowerModeChangedEventArgs e)
+    {
+        if (e.Mode != Microsoft.Win32.PowerModes.Resume)
+            return;
+
+        Dispatcher.BeginInvoke(async () =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(15));
+            List<FanSettings> saved = LightingSettings.Load()?.Fans ?? new List<FanSettings>();
+            if (_chipFans is not null && saved.Any(s => s.Mode != FanMode.Bios))
+            {
+                HardwareLog.Event("Retorno da suspensão: regravando as curvas das fans");
+                await ApplyChipFansAsync(saved);
+            }
+        });
+    }
+
+    private async void OnFanApply(object sender, RoutedEventArgs e)
+    {
+        if (_chipFans is not null)
+        {
+            if (CollectFanSettings() is List<FanSettings> chipSettings)
+            {
+                SaveFans(chipSettings);
+                await ApplyChipFansAsync(chipSettings);
+            }
+
+            return;
+        }
+
         if (_fanController is null)
             return;
+
+        if (CollectFanSettings() is not List<FanSettings> settings)
+            return;
+
+        // Written by the next sensor tick (within a second).
+        _fanController.Configure(settings);
+        SaveFans(settings);
+    }
+
+    /// <summary>Every row's settings, or null (with the error shown) when one is invalid.</summary>
+    private List<FanSettings>? CollectFanSettings()
+    {
 
         var settings = new List<FanSettings>();
         foreach (FanChannelView view in _fanViews)
@@ -535,28 +651,30 @@ public partial class MainWindow : Window
             if (view.ToSettings(out string? error) is not FanSettings s)
             {
                 FanStatus.Text = error;
-                return;
+                return null;
             }
 
             settings.Add(s);
         }
 
-        // Written by the next sensor tick (within a second).
-        _fanController.Configure(settings);
-        SaveFans(settings);
+        return settings;
     }
 
     private async void OnFanBios(object sender, RoutedEventArgs e)
     {
-        if (_fanController is null)
+        if (_fanController is null && _chipFans is null)
             return;
 
         foreach (FanChannelView view in _fanViews)
             view.ModeIndex = (int)FanMode.Bios;
-        await Task.Run(_fanController.RestoreBios);
 
         // Keep each row's fixed value and curve so switching back is quick.
-        SaveFans(_fanViews.Select(v => v.ToSettings(out _)).OfType<FanSettings>().ToList());
+        List<FanSettings> settings = _fanViews.Select(v => v.ToSettings(out _)).OfType<FanSettings>().ToList();
+        SaveFans(settings);
+        if (_chipFans is not null)
+            await ApplyChipFansAsync(settings);
+        else
+            await Task.Run(_fanController!.RestoreBios);
     }
 
     private void SaveFans(List<FanSettings> fans)
@@ -575,9 +693,13 @@ public partial class MainWindow : Window
         }
     }
 
-    private static string DescribeFans(IReadOnlyCollection<FanSettings> fans) =>
+    private string DescribeFans(IReadOnlyCollection<FanSettings> fans) =>
         fans.All(f => f.Mode == FanMode.Bios)
             ? "Todas as fans no automático do BIOS."
+            : _chipFans is not null
+            ? "Curvas gravadas no chip da placa: ele mesmo controla as fans, também com o app fechado, até o PC reiniciar " +
+              $"(o app grava de novo ao iniciar). Todas chegam a 100 % até {HardwareFanCurves.MaxFullTemperature} °C; " +
+              $"no modo Fixa, a velocidade sobe a partir de {HardwareFanCurves.FixedRampStart} °C."
             : "Fans controladas pelo app enquanto ele estiver aberto (inclusive na bandeja); ao sair, voltam ao BIOS. " +
               $"Com a CPU acima de {FanController.FailsafeTemperature:0} °C, todas vão a 100 %.";
 
