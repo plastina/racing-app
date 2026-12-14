@@ -173,7 +173,12 @@ public static class HardwareSafety
 /// Append-only log of every hardware write (one line per operation, plus every failed transaction), to line up with
 /// external monitoring logs. Files: <c>%APPDATA%\RacingStudio\hw-YYYY-MM-DD.log</c>, kept for 14 days. Lines are
 /// queued and written by a background thread so logging never delays a bus transaction.
-/// Format: <c>timestamp ; target ; address ; register(s) ; value(s) ; result ; duration</c>.
+/// Format: <c>timestamp ; target ; address ; register(s) ; value(s) ; result ; duration ; detail</c>, where detail
+/// (SMBus only) lists the retries and the status code of each failed attempt, e.g.
+/// <c>status=NAK 0x80070002 retentativas=3 erros=A8 NAK 0x80070002 | ...</c> (see <see cref="SmbusStatus"/>).
+/// Once a minute, each target that was written gets a count line:
+/// <c>timestamp ; target ; address ; por minuto HH:mm ; ok=N retentado=N falhou=N ; contagem ; ; códigos ...</c>,
+/// where ok succeeded at the first attempt, retentado after repeating a transaction and falhou not at all.
 /// </summary>
 public static class HardwareLog
 {
@@ -182,25 +187,94 @@ public static class HardwareLog
     private static readonly BlockingCollection<string> Queue = new(boundedCapacity: 10_000);
     private static readonly Thread Writer = StartWriter();
 
+    private static readonly object CountsLock = new();
+    private static readonly Dictionary<(string Target, int Address), MinuteCount> Counts = new();
+    private static DateTime _countsMinute = CurrentMinute();
+    private static readonly Timer MinuteTimer = new(_ => OnMinute(), null, UntilNextMinute(), Timeout.InfiniteTimeSpan);
+
     public static string FolderPath => LightingSettings.FolderPath;
 
-    public static void Write(string target, int address, string registers, string values, bool ok, TimeSpan duration) =>
-        Enqueue($"{target};0x{address:X2};{registers};{values};{(ok ? "ok" : "FALHOU")};{duration.TotalMilliseconds:0.0}ms");
+    public static void Write(string target, int address, string registers, string values, bool ok, TimeSpan duration,
+                             SmbusOperation? smbus = null)
+    {
+        Count(target, address, ok, smbus);
+        Enqueue($"{target};0x{address:X2};{registers};{values};{(ok ? "ok" : "FALHOU")};{duration.TotalMilliseconds:0.0}ms;{smbus?.Detail()}");
+    }
 
     public static void Event(string text) => Enqueue($"evento;;;;;{text};");
 
     /// <summary>Writes out what is queued (called on exit; waits at most 2 s).</summary>
     public static void Flush()
     {
+        WriteCounts();
         Queue.CompleteAdding();
         Writer.Join(TimeSpan.FromSeconds(2));
     }
 
+    private static void Count(string target, int address, bool ok, SmbusOperation? smbus)
+    {
+        lock (CountsLock)
+        {
+            if (!Counts.TryGetValue((target, address), out MinuteCount? count))
+                Counts[(target, address)] = count = new MinuteCount();
+
+            if (!ok)
+                count.Failed++;
+            else if (smbus is { Retries: > 0 })
+                count.Retried++;
+            else
+                count.Ok++;
+
+            foreach (int code in smbus?.ErrorCodes ?? Enumerable.Empty<int>())
+                count.Codes[code] = count.Codes.GetValueOrDefault(code) + 1;
+        }
+    }
+
+    private static void OnMinute()
+    {
+        WriteCounts();
+        MinuteTimer.Change(UntilNextMinute(), Timeout.InfiniteTimeSpan);
+    }
+
+    /// <summary>Logs and resets the counts of the minute that just ended (or of the part of it, on exit).</summary>
+    private static void WriteCounts()
+    {
+        lock (CountsLock)
+        {
+            string minute = $"{_countsMinute:HH:mm}";
+            foreach (((string target, int address), MinuteCount count) in Counts.Where(c => c.Value.Total > 0))
+            {
+                string codes = count.Codes.Count == 0
+                    ? ""
+                    : "códigos " + string.Join(", ", count.Codes.OrderByDescending(c => c.Value).Select(c => $"{SmbusStatus.Describe(c.Key)}={c.Value}"));
+                Enqueue($"{target};0x{address:X2};por minuto {minute};ok={count.Ok} retentado={count.Retried} falhou={count.Failed};contagem;;{codes}");
+            }
+
+            Counts.Clear();
+            _countsMinute = CurrentMinute();
+        }
+    }
+
+    private static DateTime CurrentMinute()
+    {
+        DateTime now = DateTime.Now;
+        return new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, now.Kind);
+    }
+
+    private static TimeSpan UntilNextMinute() => CurrentMinute().AddMinutes(1) - DateTime.Now + TimeSpan.FromMilliseconds(50);
+
     private static void Enqueue(string line)
     {
         // Drop rather than block if the disk is stuck; the hardware path must never wait on logging.
-        if (!Queue.IsAddingCompleted)
-            Queue.TryAdd($"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff};{line}");
+        try
+        {
+            if (!Queue.IsAddingCompleted)
+                Queue.TryAdd($"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff};{line}");
+        }
+        catch (InvalidOperationException)
+        {
+            // Flush completed the queue between the check and the add (the minute timer runs on its own thread).
+        }
     }
 
     private static Thread StartWriter()
@@ -237,6 +311,16 @@ public static class HardwareLog
                 // Logging is best effort; never let it take the app down.
             }
         }
+    }
+
+    private sealed class MinuteCount
+    {
+        public int Ok;
+        public int Retried;
+        public int Failed;
+        public readonly Dictionary<int, int> Codes = new();
+
+        public int Total => Ok + Retried + Failed;
     }
 
     private static void DeleteOld()
