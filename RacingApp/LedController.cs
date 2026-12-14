@@ -42,6 +42,9 @@ public sealed record LedEffect(string Name, byte Code, byte RamMode)
 /// 5V ARGB header of the BIOSTAR B450GT LED MCU (SMBus 0x30 on the AMD auxiliary bus), as confirmed on hardware:
 /// colour in 0xA7/0xA8/0xA9, mode in 0xA6 and effect speed in 0xAB take effect after writing 0x01 to 0xA4.
 /// See RacingMonitor/docs/LED_PROTOCOL.md. Only those registers are ever written.
+/// The MCU occasionally refuses a single transaction (about 1 in 1000, on any register, failing in the normal
+/// transaction time), so every transaction is repeated after a short pause when that happens (<see cref="SmbusOperation"/>):
+/// each one writes a byte to a register or reads one, which is safe to do twice.
 /// </summary>
 public sealed class LedController
 {
@@ -73,10 +76,11 @@ public sealed class LedController
             if (hold is null)
                 return null;
 
-            int enable = _bus.i2c_smbus_read_byte_data(Address, EnableRegister);
-            int mode = _bus.i2c_smbus_read_byte_data(Address, ModeRegister);
-            int speed = _bus.i2c_smbus_read_byte_data(Address, SpeedRegister);
-            Rgb? color = ReadColor();
+            var op = new SmbusOperation();
+            int enable = Read(op, EnableRegister);
+            int mode = Read(op, ModeRegister);
+            int speed = Read(op, SpeedRegister);
+            Rgb? color = ReadColor(op);
             if (enable < 0 || mode < 0 || speed < 0 || color is null)
                 return null;
 
@@ -100,34 +104,35 @@ public sealed class LedController
                 return false;
 
             var clock = Stopwatch.StartNew();
-            bool ok = ApplyLocked(color, modeRegisterValue, speed);
-            HardwareLog.Write("placa SMBus-aux", Address, "A7-A9,A6,AB,A4", $"{color} modo=0x{modeRegisterValue:X2} vel=0x{speed:X2}", ok, clock.Elapsed);
+            var op = new SmbusOperation();
+            bool ok = ApplyLocked(op, color, modeRegisterValue, speed);
+            HardwareLog.Write("placa SMBus-aux", Address, "A7-A9,A6,AB,A4", $"{color} modo=0x{modeRegisterValue:X2} vel=0x{speed:X2}", ok, clock.Elapsed, op);
             return ok;
         }
     }
 
-    private bool ApplyLocked(Rgb color, byte modeRegisterValue, byte speed)
+    private bool ApplyLocked(SmbusOperation op, Rgb color, byte modeRegisterValue, byte speed)
     {
         _lastFrame = null;
         byte[] bytes = { color.R, color.G, color.B };
         for (int i = 0; i < bytes.Length; i++)
         {
-            if (_bus.i2c_smbus_write_byte_data(Address, (byte)(RedRegister + i), bytes[i]) < 0)
+            if (Write(op, (byte)(RedRegister + i), bytes[i]) < 0)
                 return false;
         }
 
-        if (_bus.i2c_smbus_write_byte_data(Address, ModeRegister, modeRegisterValue) < 0)
+        if (Write(op, ModeRegister, modeRegisterValue) < 0)
             return false;
 
-        if (_bus.i2c_smbus_write_byte_data(Address, SpeedRegister, speed) < 0)
+        if (Write(op, SpeedRegister, speed) < 0)
             return false;
 
-        if (_bus.i2c_smbus_write_byte_data(Address, ApplyRegister, 0x01) < 0)
+        if (Write(op, ApplyRegister, 0x01) < 0)
             return false;
 
-        return ReadColor() == color
-               && _bus.i2c_smbus_read_byte_data(Address, ModeRegister) == modeRegisterValue
-               && _bus.i2c_smbus_read_byte_data(Address, SpeedRegister) == speed;
+        return ReadColor(op) == color
+               && Read(op, ModeRegister) == modeRegisterValue
+               && Read(op, SpeedRegister) == speed;
     }
 
     /// <summary>
@@ -151,20 +156,21 @@ public sealed class LedController
                 return false;
 
             var clock = Stopwatch.StartNew();
-            bool ok = WriteFrameLocked(bytes);
-            HardwareLog.Write("placa SMBus-aux", Address, "A7-A9,A4", color.ToString(), ok, clock.Elapsed);
+            var op = new SmbusOperation();
+            bool ok = WriteFrameLocked(op, bytes);
+            HardwareLog.Write("placa SMBus-aux", Address, "A7-A9,A4", color.ToString(), ok, clock.Elapsed, op);
             return ok;
         }
     }
 
-    private bool WriteFrameLocked(byte[] bytes)
+    private bool WriteFrameLocked(SmbusOperation op, byte[] bytes)
     {
         bool changed = false;
         for (int i = 0; i < bytes.Length; i++)
         {
             if (_lastFrame is not null && _lastFrame[i] == bytes[i])
                 continue;
-            if (_bus.i2c_smbus_write_byte_data(Address, (byte)(RedRegister + i), bytes[i]) < 0)
+            if (Write(op, (byte)(RedRegister + i), bytes[i]) < 0)
             {
                 _lastFrame = null;
                 return false;
@@ -173,7 +179,7 @@ public sealed class LedController
             changed = true;
         }
 
-        if (changed && _bus.i2c_smbus_write_byte_data(Address, ApplyRegister, 0x01) < 0)
+        if (changed && Write(op, ApplyRegister, 0x01) < 0)
         {
             _lastFrame = null;
             return false;
@@ -183,11 +189,17 @@ public sealed class LedController
         return true;
     }
 
-    private Rgb? ReadColor()
+    private Rgb? ReadColor(SmbusOperation op)
     {
-        int r = _bus.i2c_smbus_read_byte_data(Address, RedRegister);
-        int g = _bus.i2c_smbus_read_byte_data(Address, (byte)(RedRegister + 1));
-        int b = _bus.i2c_smbus_read_byte_data(Address, (byte)(RedRegister + 2));
+        int r = Read(op, RedRegister);
+        int g = Read(op, (byte)(RedRegister + 1));
+        int b = Read(op, (byte)(RedRegister + 2));
         return r < 0 || g < 0 || b < 0 ? null : new Rgb((byte)r, (byte)g, (byte)b);
     }
+
+    private int Write(SmbusOperation op, byte register, byte value) =>
+        op.Transaction(register, () => _bus.i2c_smbus_write_byte_data(Address, register, value));
+
+    private int Read(SmbusOperation op, byte register) =>
+        op.Transaction(register, () => _bus.i2c_smbus_read_byte_data(Address, register));
 }
