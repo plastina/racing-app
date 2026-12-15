@@ -91,9 +91,10 @@ no hardware, falhas de leitura dos sensores e erros fatais. Sugestão: alguns di
 pararem, passe para `no-effects`, depois sem opção nenhuma.
 
 Cada escrita no SMBus tem uma última coluna com as retentativas e o código de cada tentativa que falhou
-(`SmbusRetry.cs`): `NAK 0x80070002` (o dispositivo não respondeu, bit DEV_ERR), `FAILED/BUS_ERR 0x8007045D` (falha ou
+(`SmbusRetry.cs`): `NAK 0x800701B1` (o dispositivo não respondeu, bit DEV_ERR), `FAILED/BUS_ERR 0x8007045D` (falha ou
 colisão; o PawnIO não separa os dois), `BUSY 0x800700AA` (status sujo antes de começar) e `TIMEOUT 0x80070079` (64 ms
-sem terminar). O LED da placa (0x30) repete na hora uma transação recusada, até 3 vezes. A cada minuto sai uma linha
+sem terminar). Quando o LED da placa (0x30) recusa uma transação, o app solta o barramento, espera 1 ms (depois 2 ms)
+e reenvia o quadro inteiro, até 2 vezes. A cada minuto sai uma linha
 `por minuto HH:mm` por dispositivo com `ok`, `retentado`, `falhou` e os códigos vistos, para comparar antes e depois:
 `Select-String "por minuto" hw-AAAA-MM-DD.log`.
 

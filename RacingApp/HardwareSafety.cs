@@ -175,10 +175,10 @@ public static class HardwareSafety
 /// queued and written by a background thread so logging never delays a bus transaction.
 /// Format: <c>timestamp ; target ; address ; register(s) ; value(s) ; result ; duration ; detail</c>, where detail
 /// (SMBus only) lists the retries and the status code of each failed attempt, e.g.
-/// <c>status=NAK 0x80070002 retentativas=3 erros=A8 NAK 0x80070002 | ...</c> (see <see cref="SmbusStatus"/>).
+/// <c>status=NAK 0x800701B1 retentativas=2 erros=A8 NAK 0x800701B1 | ...</c> (see <see cref="SmbusStatus"/>).
 /// Once a minute, each target that was written gets a count line:
 /// <c>timestamp ; target ; address ; por minuto HH:mm ; ok=N retentado=N falhou=N ; contagem ; ; códigos ...</c>,
-/// where ok succeeded at the first attempt, retentado after repeating a transaction and falhou not at all.
+/// where ok succeeded at the first attempt, retentado after being repeated and falhou not at all.
 /// </summary>
 public static class HardwareLog
 {
