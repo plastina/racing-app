@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using RAMSPDToolkit.I2CSMBus;
 
 namespace RacingApp;
@@ -42,9 +41,9 @@ public sealed record LedEffect(string Name, byte Code, byte RamMode)
 /// 5V ARGB header of the BIOSTAR B450GT LED MCU (SMBus 0x30 on the AMD auxiliary bus), as confirmed on hardware:
 /// colour in 0xA7/0xA8/0xA9, mode in 0xA6 and effect speed in 0xAB take effect after writing 0x01 to 0xA4.
 /// See RacingMonitor/docs/LED_PROTOCOL.md. Only those registers are ever written.
-/// The MCU occasionally refuses a single transaction (about 1 in 1000, on any register, failing in the normal
-/// transaction time), so every transaction is repeated after a short pause when that happens (<see cref="SmbusOperation"/>):
-/// each one writes a byte to a register or reads one, which is safe to do twice.
+/// The MCU occasionally does not acknowledge a transaction (about 1 frame in 250, on any register), so the whole
+/// operation is repeated after a short pause when that happens (<see cref="SmbusOperation"/>): it only writes fixed
+/// values to registers or reads them, which is safe to do twice.
 /// </summary>
 public sealed class LedController
 {
@@ -68,24 +67,23 @@ public sealed class LedController
     /// <summary>Reads the current 5V state, or null when the MCU does not answer.</summary>
     public LedState? ReadState()
     {
-        lock (_gate)
+        // Same rule as the writes: the six reads form one snapshot, so no other program may touch the bus between them
+        // (HWiNFO polls this controller too).
+        LedState? state = null;
+        var op = new SmbusOperation();
+        op.Run(_gate, "ler o LED da placa", () =>
         {
-            // Same rule as the writes: the six reads form one snapshot, so no other program may touch the bus between
-            // them (HWiNFO polls this controller too).
-            using IDisposable? hold = HardwareSafety.HoldSmbus("ler o LED da placa");
-            if (hold is null)
-                return null;
-
-            var op = new SmbusOperation();
             int enable = Read(op, EnableRegister);
             int mode = Read(op, ModeRegister);
             int speed = Read(op, SpeedRegister);
             Rgb? color = ReadColor(op);
             if (enable < 0 || mode < 0 || speed < 0 || color is null)
-                return null;
+                return false;
 
-            return new LedState((enable & 0x80) != 0, (byte)mode, color.Value, (byte)speed);
-        }
+            state = new LedState((enable & 0x80) != 0, (byte)mode, color.Value, (byte)speed);
+            return true;
+        });
+        return state;
     }
 
     /// <summary>
@@ -97,18 +95,11 @@ public sealed class LedController
         if (HardwareSafety.ReadOnly)
             return false;
 
-        lock (_gate)
-        {
-            using IDisposable? hold = HardwareSafety.HoldSmbus("aplicar LED da placa");
-            if (hold is null)
-                return false;
-
-            var clock = Stopwatch.StartNew();
-            var op = new SmbusOperation();
-            bool ok = ApplyLocked(op, color, modeRegisterValue, speed);
-            HardwareLog.Write("placa SMBus-aux", Address, "A7-A9,A6,AB,A4", $"{color} modo=0x{modeRegisterValue:X2} vel=0x{speed:X2}", ok, clock.Elapsed, op);
-            return ok;
-        }
+        var op = new SmbusOperation();
+        bool ok = op.Run(_gate, "aplicar LED da placa", () => ApplyLocked(op, color, modeRegisterValue, speed));
+        if (op.Attempts > 0)
+            HardwareLog.Write("placa SMBus-aux", Address, "A7-A9,A6,AB,A4", $"{color} modo=0x{modeRegisterValue:X2} vel=0x{speed:X2}", ok, op.BusTime, op);
+        return ok;
     }
 
     private bool ApplyLocked(SmbusOperation op, Rgb color, byte modeRegisterValue, byte speed)
@@ -136,9 +127,10 @@ public sealed class LedController
     }
 
     /// <summary>
-    /// Per-frame colour update for software effects: writes only the colour bytes that changed since the last
-    /// frame, then applies. No read-back, to keep the SMBus traffic low. The header must already be in the
-    /// static mode (see <see cref="Apply"/>).
+    /// Per-frame colour update for software effects: writes only the colour bytes that changed since the last frame
+    /// that succeeded, then applies; nothing when none changed. A refused frame is sent again whole (A7-A9, then A4),
+    /// since it is unknown which bytes the MCU took. No read-back, to keep the SMBus traffic low. The header must
+    /// already be in the static mode (see <see cref="Apply"/>).
     /// </summary>
     public bool WriteFrame(Rgb color)
     {
@@ -150,17 +142,13 @@ public sealed class LedController
         {
             if (_lastFrame is not null && _lastFrame.AsSpan().SequenceEqual(bytes))
                 return true;
-
-            using IDisposable? hold = HardwareSafety.HoldSmbus("quadro do LED da placa");
-            if (hold is null)
-                return false;
-
-            var clock = Stopwatch.StartNew();
-            var op = new SmbusOperation();
-            bool ok = WriteFrameLocked(op, bytes);
-            HardwareLog.Write("placa SMBus-aux", Address, "A7-A9,A4", color.ToString(), ok, clock.Elapsed, op);
-            return ok;
         }
+
+        var op = new SmbusOperation();
+        bool ok = op.Run(_gate, "quadro do LED da placa", () => WriteFrameLocked(op, bytes));
+        if (op.Attempts > 0)
+            HardwareLog.Write("placa SMBus-aux", Address, "A7-A9,A4", color.ToString(), ok, op.BusTime, op);
+        return ok;
     }
 
     private bool WriteFrameLocked(SmbusOperation op, byte[] bytes)
@@ -198,8 +186,8 @@ public sealed class LedController
     }
 
     private int Write(SmbusOperation op, byte register, byte value) =>
-        op.Transaction(register, () => _bus.i2c_smbus_write_byte_data(Address, register, value));
+        op.Check(register, _bus.i2c_smbus_write_byte_data(Address, register, value));
 
     private int Read(SmbusOperation op, byte register) =>
-        op.Transaction(register, () => _bus.i2c_smbus_read_byte_data(Address, register));
+        op.Check(register, _bus.i2c_smbus_read_byte_data(Address, register));
 }
