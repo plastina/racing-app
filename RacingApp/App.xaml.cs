@@ -28,8 +28,11 @@ public partial class App : Application
         };
 
         HardwareSafety.Configure(e.Args);
+        HardwareLog.Detailed = LightingSettings.Load()?.DetailedLog ?? false;
         HardwareLog.Event($"Racing Studio {Updater.CurrentVersion} iniciado ({string.Join(' ', e.Args)})" +
                           (HardwareSafety.Describe() is string diagnostic ? $" · {diagnostic}" : ""));
+        if (HardwareLog.Detailed)
+            HardwareLog.Event("Log detalhado LIGADO (logDetalhado em settings.json): uma linha por escrita, cerca de 130 MB por dia com efeito do app");
 
         if (e.Args.Contains("--apply-saved"))
         {
