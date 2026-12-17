@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace RacingApp;
 
@@ -35,6 +36,11 @@ public sealed class LightingSettings
 
     /// <summary>Fan headers as last applied; resumed whenever the app starts (the BIOS controls them otherwise).</summary>
     public List<FanSettings>? Fans { get; set; }
+
+    /// <summary>One log line per hardware write instead of only failures and counts (see <see cref="HardwareLog"/>).
+    /// Only edited by hand; read when the app starts.</summary>
+    [JsonPropertyName("logDetalhado")]
+    public bool DetailedLog { get; set; }
 
     public static string FolderPath { get; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "RacingStudio");

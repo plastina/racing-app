@@ -147,7 +147,7 @@ public sealed class HardwareService : IDisposable
                 channel.Control.SetSoftware(Math.Clamp(value, channel.Control.MinSoftwareValue, channel.Control.MaxSoftwareValue));
             else
                 channel.Control.SetDefault();
-            HardwareLog.Write("fan ITE IT8625E", channel.Index, $"PWM #{channel.Index}", percent is float p ? $"{p:0}%" : "BIOS", true, clock.Elapsed);
+            HardwareLog.Write("fan ITE IT8625E", channel.Index, $"PWM #{channel.Index}", percent is float p ? $"{p:0}%" : "BIOS", true, clock.Elapsed, logSuccess: true);
         }
     }
 

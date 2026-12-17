@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -170,9 +171,17 @@ public static class HardwareSafety
 }
 
 /// <summary>
-/// Append-only log of every hardware write (one line per operation, plus every failed transaction), to line up with
-/// external monitoring logs. Files: <c>%APPDATA%\RacingStudio\hw-YYYY-MM-DD.log</c>, kept for 14 days. Lines are
-/// queued and written by a background thread so logging never delays a bus transaction.
+/// Append-only log of what the app does to the hardware, to line up with external monitoring logs: app events, a count
+/// line per minute and device, and one line per operation that failed for good. Operations that succeeded, even after
+/// being repeated, are only counted, because the RGB effects write about 10 frames per second; the exception is callers
+/// that pass <c>logSuccess</c> (rare writes, such as a fan duty). After <see cref="MaxFailureLinesPerMinute"/> failures
+/// of one device in a minute the rest become a single <c>N falhas omitidas</c> line when the minute ends.
+/// <see cref="Detailed"/> brings back one line per operation, with no limit.
+/// <para>
+/// Files: <c>%APPDATA%\RacingStudio\hw-YYYY-MM-DD.log</c>, kept for <see cref="KeepDays"/> days and
+/// <see cref="MaxTotalBytes"/> in total (checked at startup and when the day changes; today's file is never deleted).
+/// Lines are queued and written by a background thread so logging never delays a bus transaction.
+/// </para>
 /// Format: <c>timestamp ; target ; address ; register(s) ; value(s) ; result ; duration ; detail</c>, where detail
 /// (SMBus only) lists the retries and the status code of each failed attempt, e.g.
 /// <c>status=NAK 0x800701B1 retentativas=2 erros=A8 NAK 0x800701B1 | ...</c> (see <see cref="SmbusStatus"/>).
@@ -182,7 +191,9 @@ public static class HardwareSafety
 /// </summary>
 public static class HardwareLog
 {
-    private const int KeepDays = 14;
+    private const int KeepDays = 7;
+    private const long MaxTotalBytes = 50L * 1024 * 1024;
+    private const int MaxFailureLinesPerMinute = 20;
 
     private static readonly BlockingCollection<string> Queue = new(boundedCapacity: 10_000);
     private static readonly Thread Writer = StartWriter();
@@ -194,10 +205,21 @@ public static class HardwareLog
 
     public static string FolderPath => LightingSettings.FolderPath;
 
+    /// <summary>Logs every operation (about 130 MB a day with an effect on). Set once at startup from
+    /// <see cref="LightingSettings.DetailedLog"/>.</summary>
+    public static bool Detailed { get; set; }
+
+    /// <summary>
+    /// Counts an operation and, if it failed, logs it. Pass <paramref name="logSuccess"/> for rare writes that should
+    /// have a line even when they succeed; never for per-frame ones.
+    /// </summary>
     public static void Write(string target, int address, string registers, string values, bool ok, TimeSpan duration,
-                             SmbusOperation? smbus = null)
+                             SmbusOperation? smbus = null, bool logSuccess = false)
     {
-        Count(target, address, ok, smbus);
+        bool withinFailureLimit = Count(target, address, ok, smbus);
+        if (!Detailed && !(ok ? logSuccess : withinFailureLimit))
+            return;
+
         Enqueue($"{target};0x{address:X2};{registers};{values};{(ok ? "ok" : "FALHOU")};{duration.TotalMilliseconds:0.0}ms;{smbus?.Detail()}");
     }
 
@@ -211,7 +233,8 @@ public static class HardwareLog
         Writer.Join(TimeSpan.FromSeconds(2));
     }
 
-    private static void Count(string target, int address, bool ok, SmbusOperation? smbus)
+    /// <summary>Adds the operation to the current minute; false when it failed past the minute's line limit.</summary>
+    private static bool Count(string target, int address, bool ok, SmbusOperation? smbus)
     {
         lock (CountsLock)
         {
@@ -227,6 +250,8 @@ public static class HardwareLog
 
             foreach (int code in smbus?.ErrorCodes ?? Enumerable.Empty<int>())
                 count.Codes[code] = count.Codes.GetValueOrDefault(code) + 1;
+
+            return count.Failed <= MaxFailureLinesPerMinute;
         }
     }
 
@@ -248,6 +273,8 @@ public static class HardwareLog
                     ? ""
                     : "códigos " + string.Join(", ", count.Codes.OrderByDescending(c => c.Value).Select(c => $"{SmbusStatus.Describe(c.Key)}={c.Value}"));
                 Enqueue($"{target};0x{address:X2};por minuto {minute};ok={count.Ok} retentado={count.Retried} falhou={count.Failed};contagem;;{codes}");
+                if (!Detailed && count.Failed > MaxFailureLinesPerMinute)
+                    Enqueue($"{target};0x{address:X2};falhas {minute};{count.Failed - MaxFailureLinesPerMinute} falhas omitidas;FALHOU;;");
             }
 
             Counts.Clear();
@@ -286,10 +313,11 @@ public static class HardwareLog
 
     private static void Run()
     {
+        DateTime day = DateTime.Today;
         try
         {
             Directory.CreateDirectory(FolderPath);
-            DeleteOld();
+            DeleteOld(day);
         }
         catch (Exception)
         {
@@ -300,7 +328,15 @@ public static class HardwareLog
         {
             try
             {
-                string path = Path.Combine(FolderPath, $"hw-{DateTime.Now:yyyy-MM-dd}.log");
+                // The app stays open for days, so the startup clean-up alone isn't enough.
+                DateTime today = DateTime.Today;
+                if (today != day)
+                {
+                    day = today;
+                    DeleteOld(today);
+                }
+
+                string path = LogPath(today);
                 var batch = new StringBuilder(line).Append(Environment.NewLine);
                 while (batch.Length < 64 * 1024 && Queue.TryTake(out string? next))
                     batch.Append(next).Append(Environment.NewLine);
@@ -323,12 +359,38 @@ public static class HardwareLog
         public int Total => Ok + Retried + Failed;
     }
 
-    private static void DeleteOld()
+    private static string LogPath(DateTime day) => Path.Combine(FolderPath, $"hw-{day:yyyy-MM-dd}.log");
+
+    /// <summary>
+    /// Keeps the last <see cref="KeepDays"/> days (counting <paramref name="today"/>), then deletes the oldest files
+    /// until all of them fit in <see cref="MaxTotalBytes"/>. Never deletes today's file, even if it alone is over the
+    /// limit. The day comes from the file name, since copying or editing a file changes its timestamps.
+    /// </summary>
+    private static void DeleteOld(DateTime today)
     {
-        foreach (string file in Directory.EnumerateFiles(FolderPath, "hw-*.log"))
+        var files = new List<(FileInfo File, DateTime Day)>();
+        foreach (FileInfo file in new DirectoryInfo(FolderPath).EnumerateFiles("hw-*.log"))
         {
-            if (File.GetLastWriteTime(file) < DateTime.Now.AddDays(-KeepDays))
-                File.Delete(file);
+            if (DateTime.TryParseExact(file.Name, "'hw-'yyyy-MM-dd'.log'", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime day))
+                files.Add((file, day));
+        }
+
+        long total = files.Sum(f => f.File.Length);
+        foreach ((FileInfo file, DateTime day) in files.Where(f => f.Day != today).OrderBy(f => f.Day))
+        {
+            if (day > today.AddDays(-KeepDays) && total <= MaxTotalBytes)
+                break;
+
+            try
+            {
+                long length = file.Length;
+                file.Delete();
+                total -= length;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Open in another program; the next clean-up tries again.
+            }
         }
     }
 }

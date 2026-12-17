@@ -86,11 +86,18 @@ Use a opção na linha de comando ou crie, em `%APPDATA%\RacingStudio`, um arqui
 | `--no-effects` | `no-effects` | Sem efeitos calculados pelo app (as escritas contínuas por quadro); um efeito do app vira a cor estática. |
 | `--no-fans` | `no-fans` | Nunca escreve no Super I/O; todas as fans ficam com a BIOS. |
 
-As opções ativas aparecem no topo da janela e na linha de início do app em `hw-AAAA-MM-DD.log`, junto com toda escrita
-no hardware, falhas de leitura dos sensores e erros fatais. Sugestão: alguns dias em `sensors-only`; se os problemas
+As opções ativas aparecem no topo da janela e na linha de início do app em `hw-AAAA-MM-DD.log`, junto com as
+escritas que falharam, as falhas de leitura dos sensores e os erros fatais. Sugestão: alguns dias em `sensors-only`; se os problemas
 pararem, passe para `no-effects`, depois sem opção nenhuma.
 
-Cada escrita no SMBus tem uma última coluna com as retentativas e o código de cada tentativa que falhou
+As escritas que deram certo, mesmo após retentativa, só entram na contagem por minuto; a exceção são as das fans com
+`--superio`, que sempre têm linha. Cada dispositivo grava no máximo 20 linhas de falha por minuto; o resto vira uma
+linha `N falhas omitidas`. Para voltar a gravar uma linha por escrita (cerca de 130 MB por dia com um efeito do app),
+ponha `"logDetalhado": true` em `%APPDATA%\RacingStudio\settings.json` e reabra o app. Os arquivos ficam por 7 dias e
+somam no máximo 50 MB: os mais antigos são apagados ao abrir o app e na virada do dia, nunca o do dia. Com o log
+detalhado, isso apaga o arquivo da véspera logo depois da meia-noite se ele passar de 50 MB; copie-o antes se precisar.
+
+Cada linha de falha no SMBus tem uma última coluna com as retentativas e o código de cada tentativa que falhou
 (`SmbusRetry.cs`): `NAK 0x800701B1` (o dispositivo não respondeu, bit DEV_ERR), `FAILED/BUS_ERR 0x8007045D` (falha ou
 colisão; o PawnIO não separa os dois), `BUSY 0x800700AA` (status sujo antes de começar) e `TIMEOUT 0x80070079` (64 ms
 sem terminar). Quando o LED da placa (0x30) recusa uma transação, o app solta o barramento, espera 1 ms (depois 2 ms)
