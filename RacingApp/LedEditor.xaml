@@ -34,6 +34,9 @@
                 <TextBlock x:Name="AppEffectNote" Visibility="Collapsed" Style="{StaticResource Hint}" Margin="0,8,0,0"
                            Text="Calculado pelo Racing Studio: funciona enquanto o app estiver aberto, inclusive minimizado na bandeja." />
 
+                <TextBlock x:Name="TimeOfDayNote" Visibility="Collapsed" Style="{StaticResource Hint}" Margin="0,8,0,0"
+                           Text="Segue o relógio do PC: azulada de manhã, neutra à tarde, laranja ao anoitecer e avermelhada à noite. A faixa acima mostra o dia inteiro, de 0h a 24h." />
+
                 <!-- Chip effects on the board -->
                 <StackPanel x:Name="SpeedPanel">
                     <TextBlock Text="Velocidade" Style="{StaticResource FieldLabel}" />
