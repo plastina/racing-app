@@ -130,6 +130,9 @@ public partial class LedEditor : UserControl
 
                 return new GradientEffect(colors.Select(c => c!.Value).ToList(), CycleSlider.Value);
 
+            case SoftEffectKind.TimeOfDay:
+                return new TimeOfDayEffect(() => DateTime.Now);
+
             default:
                 return new DimmPatternEffect(option.Kind, Color, CycleSlider.Value);
         }
@@ -173,10 +176,13 @@ public partial class LedEditor : UserControl
             return;
 
         SoftEffectKind? kind = (EffectBox.SelectedItem as SoftEffectOption)?.Kind;
-        ColorSection.Visibility = kind is SoftEffectKind.Temperature or SoftEffectKind.Gradient ? Visibility.Collapsed : Visibility.Visible;
+        ColorSection.Visibility = kind is SoftEffectKind.Temperature or SoftEffectKind.Gradient or SoftEffectKind.TimeOfDay
+            ? Visibility.Collapsed : Visibility.Visible;
         TempPanel.Visibility = kind == SoftEffectKind.Temperature ? Visibility.Visible : Visibility.Collapsed;
         GradientPanel.Visibility = kind == SoftEffectKind.Gradient ? Visibility.Visible : Visibility.Collapsed;
-        CyclePanel.Visibility = kind is not null and not SoftEffectKind.Temperature ? Visibility.Visible : Visibility.Collapsed;
+        CyclePanel.Visibility = kind is not null and not SoftEffectKind.Temperature and not SoftEffectKind.TimeOfDay
+            ? Visibility.Visible : Visibility.Collapsed;
+        TimeOfDayNote.Visibility = kind == SoftEffectKind.TimeOfDay ? Visibility.Visible : Visibility.Collapsed;
         SpeedPanel.Visibility = kind is null && _showSpeed ? Visibility.Visible : Visibility.Collapsed;
         AppEffectNote.Visibility = kind is null ? Visibility.Collapsed : Visibility.Visible;
         UpdatePreview();
@@ -193,6 +199,8 @@ public partial class LedEditor : UserControl
             SoftEffectKind.Temperature => new List<Rgb> { TemperatureEffect.Cold, TemperatureEffect.Warm, TemperatureEffect.Hot },
             SoftEffectKind.Gradient => new[] { Gradient1Box.Text, Gradient2Box.Text, Gradient3Box.Text }
                 .Select(TryParseColor).OfType<Rgb>().ToList(),
+            // The whole day, midnight to midnight.
+            SoftEffectKind.TimeOfDay => Enumerable.Range(0, 25).Select(hour => TimeOfDayEffect.ColorAt(hour)).ToList(),
             _ => new List<Rgb>(),
         };
         if (colors.Count == 0)

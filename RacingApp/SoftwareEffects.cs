@@ -9,6 +9,7 @@ public enum SoftEffectKind
     RunningLight,
     Bounce,
     Fill,
+    TimeOfDay,
 }
 
 /// <summary>App-computed effect as listed next to the chips' own effects.</summary>
@@ -21,6 +22,7 @@ public sealed record SoftEffectOption(string Name, SoftEffectKind Kind)
         new("Luz correndo (app)", SoftEffectKind.RunningLight),
         new("Vai e vem (app)", SoftEffectKind.Bounce),
         new("Preenchimento (app)", SoftEffectKind.Fill),
+        new("Hora do dia (app)", SoftEffectKind.TimeOfDay),
     };
 
     public override string ToString() => Name;
@@ -83,6 +85,50 @@ public sealed class TemperatureEffect : ISoftwareEffect
         _smoothed = double.IsNaN(_smoothed) ? target : _smoothed + (target - _smoothed) * alpha;
         Rgb color = _smoothed < 0.5 ? Rgb.Lerp(Cold, Warm, _smoothed * 2) : Rgb.Lerp(Warm, Hot, (_smoothed - 0.5) * 2);
         return new EffectFrame(color, Enumerable.Repeat(color, RamLedController.Leds).ToArray());
+    }
+}
+
+/// <summary>
+/// Follows the PC's clock: cool light in the morning, neutral in the afternoon, orange at dusk and a deep red-orange at
+/// night. The colour moves so slowly that most frames equal the previous one and write nothing.
+/// </summary>
+public sealed class TimeOfDayEffect : ISoftwareEffect
+{
+    // In order of hour; the last one blends into the first across midnight.
+    private static readonly (double Hour, Rgb Color)[] Keys =
+    {
+        (5, new(0xFF, 0x30, 0x00)),    // end of the night
+        (7, new(0xFF, 0x90, 0x40)),    // sunrise
+        (9, new(0x70, 0xB0, 0xFF)),    // cool morning
+        (13, new(0xC0, 0xDC, 0xFF)),   // midday
+        (16, new(0xFF, 0xD0, 0x90)),   // afternoon
+        (19, new(0xFF, 0x70, 0x18)),   // dusk
+        (22, new(0xFF, 0x30, 0x00)),   // night
+    };
+
+    private readonly Func<DateTime> _clock;
+
+    public TimeOfDayEffect(Func<DateTime> clock) => _clock = clock;
+
+    public int FramesPerSecond => 1;
+
+    public string Name => "Hora do dia";
+
+    public EffectFrame Render(double seconds)
+    {
+        Rgb color = ColorAt(_clock().TimeOfDay.TotalHours);
+        return new EffectFrame(color, Enumerable.Repeat(color, RamLedController.Leds).ToArray());
+    }
+
+    /// <summary>Colour at <paramref name="hour"/> (0–24).</summary>
+    internal static Rgb ColorAt(double hour)
+    {
+        int next = Array.FindIndex(Keys, k => k.Hour > hour);
+        (double fromHour, Rgb from) = Keys[next <= 0 ? Keys.Length - 1 : next - 1];
+        (double toHour, Rgb to) = Keys[Math.Max(next, 0)];
+        double span = (toHour - fromHour + 24) % 24;
+        double elapsed = (hour - fromHour + 24) % 24;
+        return Rgb.Lerp(from, to, elapsed / span);
     }
 }
 

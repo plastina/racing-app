@@ -37,7 +37,8 @@ usa **LibreHardwareMonitorLib 0.9.6 + PawnIO**.
   calculados pelo próprio app e enviados ~20 vezes por segundo (só os bytes que mudaram; sem leitura de
   volta) — **cor pela temperatura** da CPU (azul → verde → vermelho na faixa escolhida), **gradiente** de
   2–3 cores (nas memórias, cada LED defasado) e, nos 8 LEDs de cada pente, **luz correndo**, **vai e vem**
-  e **preenchimento**. Ao escolher um deles, o `LedEditor` mostra só os controles que ele usa. Placa e
+  e **preenchimento**; e **hora do dia**, que segue o relógio do PC (azulada de manhã, neutra à tarde, laranja
+  ao anoitecer, avermelhada à noite) e quase não escreve nos chips, porque a cor muda muito devagar. Ao escolher um deles, o `LedEditor` mostra só os controles que ele usa. Placa e
   memórias podem rodar efeitos diferentes; sincronizado, as memórias seguem o mesmo efeito da placa.
   Aplicar de novo troca o efeito; Restaurar para. Só funcionam com o app aberto e não entram no logon
   (ao fechar, volta a última configuração salva).
